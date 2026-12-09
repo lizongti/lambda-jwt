@@ -107,7 +107,7 @@ issuer 模板直接创建 `RSA_2048 / SIGN_VERIFY` KMS 密钥，不再要求预�
 | `demo/demo_handler.py` | 返回 index/app.html，按 env 动态生成 `config.js`（`tokenEndpoint`→A，`apiUrl`→B） |
 | `demo/index.html` | 主页面模拟：签发 token、fragment 注入 iframe、postMessage 续签 |
 | `demo/app.html` | 子前端模拟：收 token 清地址栏、带 token 调接口、剩余 <45s 自动续签 |
-| `scripts/02-deploy.sh` | A → 等 discovery → B → C，Key ID 与地址写入 `sandbox.env` |
+| `scripts/02-deploy.sh` | 使用 `sam deploy` 按 A → 等 discovery → B → C 部署，自动打包上传代码，Key ID 与地址写入 `sandbox.env` |
 | `scripts/03-verify.sh` | §7.3 a–g + 伪造/混淆 + JWKS/KMS 配对 + **跨域 200/401/403 响应头断言 + A 的 CORS + C 的页面/config.js** |
 | `scripts/04-web.sh` | 本地 `http://127.0.0.1:8800` 演示（不依赖虚拟域名） |
 | `scripts/mint_token.py` | 命令行签 token（伪造/过期等负向用例） |
@@ -118,7 +118,7 @@ issuer 模板直接创建 `RSA_2048 / SIGN_VERIFY` KMS 密钥，不再要求预�
 | `scripts/local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
 | `local/` | Docker Compose 版本机虚拟域名：证书生成 + 反代容器化，hosts/CA 仍由 PowerShell 脚本处理 |
 
-运行时产物（可删、可重新生成）：`*.packaged.yaml`（`cloudformation package` 输出）、`scripts/local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。JWKS 不再落盘，由 Custom Resource 在部署时生成。
+运行时产物（可删、可重新生成）：`scripts/local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。SAM 部署不再生成 `*.packaged.yaml`；JWKS 也不落盘，由 Custom Resource 在部署时生成。
 
 ## 使用
 
@@ -165,7 +165,7 @@ Docker Compose 版的启动与访问路径详见 `local/README.md`，主要入�
 - **标签**：所有 Lambda / HTTP API 统一打上 `Project`、`Environment`、`ManagedBy` 标签。
 - **指标**：HTTP API 开启 `DetailedMetricsEnabled`。
 
-根目录另附 `samconfig.toml`，可用 SAM CLI 分别部署三个 stack：
+根目录的 `samconfig.toml` 定义三个部署环境；`scripts/02-deploy.sh` 依次执行：
 
 ```bash
 sam deploy --config-env issuer      # A：签发方
@@ -173,7 +173,9 @@ sam deploy --config-env protected   # B：鉴权方
 sam deploy --config-env demo        # C：演示页
 ```
 
-> 现有 `scripts/02-deploy.sh` 仍使用 `aws cloudformation package/deploy`，与 `samconfig.toml` 互不冲突；按团队习惯任选其一。
+脚本显式传入 `CAPABILITY_IAM`、非交互与空 changeset 处理、构件桶和动态参数：B 的 `JwtIssuer` 来自 A 的 stack Output，C 的 A/B 地址来自 `PUBLIC_*` 配置。SAM 自动完成 Lambda 打包与 S3 上传，不再执行 `aws cloudformation package/deploy`，也不生成 `*.packaged.yaml`。
+
+脚本默认调用 PATH 中的 `sam`；没有本机安装时，可用 `SAM_CLI` 环境变量注入容器化 SAM CLI 命令。本次使用 SAM CLI 1.174.1 容器完成部署。Stage 显式刷新仍由 AWS CLI 执行，原因见前述 CORS deployment 快照问题。
 
 ## 实测结论
 
@@ -194,8 +196,9 @@ sam deploy --config-env demo        # C：演示页
 - 部署顺序：B 的 Authorizer 创建时网关会拉 A 的 discovery，因此 A 必须先部署且 discovery 可访问；C 依赖 A/B 的地址，`scripts/02-deploy.sh` 已按 A → B → C 编排。
 - 同名函数约束：`scp-sandbox-payinadmin-demo-function` 从 B stack 移到 C stack，必须先完成 B 的更新（删除该函数）再部署 C，`scripts/02-deploy.sh` 串行执行天然满足。
 
-**最终验收（2026-12-09，模板内 KMS + JWKS Custom Resource + 三 stack + 本机虚拟域名）**
+**最终验收（2026-12-09，SAM CLI + 模板内 KMS + JWKS Custom Resource + 三 stack + 本机虚拟域名）**
 
+- 部署脚本已从 `aws cloudformation package/deploy` 切换为 `sam deploy`；SAM CLI 1.174.1 容器完成 A/B/C 更新，API 和 KMS ID 均保持不变，重复执行时三个空 changeset 均正常成功。最终命令行 **39/39 PASS**，浏览器签发及跨域调用返回 **HTTP 200**，控制台无错误。
 - 三个模板 `cfn-lint` 无错误（保留并忽略既有冗余 `DependsOn` 的 W3005 警告）；AWS Guard Rules Registry 的 KMS/Lambda/IAM 规则均为 `PASS`、0 违规。RSA 非对称密钥不支持自动轮换，仅对 `CMK_BACKING_KEY_ROTATION_ENABLED` 作了带原因的标准 Guard 抑制。
 - A 的既有日志组及 B、C 的既有日志组均通过 CloudFormation `IMPORT` 无损纳管；随后完成全量删除与干净重建：三个 stack、四个 Retain 日志组全部删除，旧 KMS 排入 7 天删除等待期，再从空 stack 按模板创建 A/B/C 和新 KMS，A/B/C 显式阶段刷新成功。新四个日志组实际保留期均为 14 天。
 - 干净重建后 `scripts/03-verify.sh` **39/39 PASS**：§7.3 全部用例 + 新 KMS/JWKS 的 `kid/alg/kty/use` 配对 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。

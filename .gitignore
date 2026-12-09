@@ -1,9 +1,6 @@
 # local deployment state (copy sandbox.env.example instead)
 sandbox.env
 
-# CloudFormation package output
-*.packaged.yaml
-
 # verification runtime files
 verify-report.txt
 sandbox-body.json

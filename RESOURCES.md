@@ -7,7 +7,7 @@
 | 资源 | 所属服务 | 定义位置 | 是否在 template | 作用 |
 |---|---|---|---|---|
 | RSA_2048 签名密钥 | **AWS KMS** | `issuer/template.yaml` 的 `SigningKey` | 是（Retain） | 签发 RS256 JWT 的私钥（私钥不出 KMS） |
-| 构件桶 `scp-jwt-sandbox-artifacts-<account>` | **Amazon S3** | `scripts/02-deploy.sh`（CLI 创建） | 否 | `cloudformation package` 上传 Lambda 代码包 |
+| 构件桶 `scp-jwt-sandbox-artifacts-<account>` | **Amazon S3** | `scripts/02-deploy.sh`（CLI 创建） | 否 | `sam deploy` 上传 Lambda 代码包与转换后的模板 |
 | 4 个 Lambda 函数（issuer / JWKS 生成器 / payinadmin / demo） | **AWS Lambda** | 三个 template 的 `AWS::Serverless::Function` | 是 | 签发、部署时生成 JWKS、回显 claims、托管页面 |
 | 1 个 JWKS Custom Resource | **AWS CloudFormation** | `issuer/template.yaml` 的 `JwksDocument` | 是 | 部署时触发公钥导出和 JWKS 生成 |
 | 1 个 `Version` + 3 个 `Alias`（live/prev/next） | **AWS Lambda** | `protected/template.yaml` | 是 | 复刻 payinadmin 的多别名发布形态 |
@@ -36,7 +36,7 @@
 - **是什么**：对象存储，这里仅当"代码包中转站"。
 - **本项目资源**：1 个构件桶 `scp-jwt-sandbox-artifacts-<account>`。
 - **来源**：**不在 template**，`02-deploy.sh` 用 `aws s3api create-bucket` 创建（幂等，存在则跳过）。
-- **与模板的关系**：`cloudformation package --s3-bucket` 把三个目录的函数代码上传到该桶，并生成 `*.packaged.yaml`（CodeUri 被改写为 S3 地址）供部署。
+- **与模板的关系**：`sam deploy --s3-bucket` 自动把三个目录的函数代码打包上传到该桶，并上传 CodeUri 已改写为 S3 地址的转换后模板；不再单独执行 `cloudformation package` 或生成 `*.packaged.yaml`。
 
 ### 3. AWS Lambda（无服务器计算）
 - **是什么**：按需运行的函数计算。

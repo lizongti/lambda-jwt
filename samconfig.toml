@@ -1,14 +1,5 @@
 version = 0.1
 
-# Shared defaults for all three stacks.
-[default.global.parameters]
-stack_name = "scp-jwt-issuer-sandbox"
-region = "ap-east-1"
-capabilities = "CAPABILITY_IAM"
-confirm_changeset = false
-fail_on_empty_changeset = false
-resolve_s3 = true
-
 # Deploy with: sam deploy --config-env issuer
 [issuer.deploy.parameters]
 stack_name = "scp-jwt-issuer-sandbox"
