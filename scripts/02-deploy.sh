@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Deploy three independent stacks: issuer (A) -> protected (B) -> demo (C).
 # The browser origin used for cross-origin calls is DEMO_ORIGIN (the local virtual
-# domain mapped by 05-local-domain.sh), because execute-api origins get no CORS headers.
+# domain mapped by scripts/local-domain/05-local-domain.sh), because execute-api origins get no CORS headers.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 export MSYS2_ARG_CONV_EXCL='*'
 source sandbox.env
 
@@ -116,4 +116,4 @@ echo
 echo "Issuer (A):      $ISSUER_API_URL"
 echo "Protected (B):   $PROTECTED_API_URL"
 echo "Demo (C):        $DEMO_API_URL/demo/index.html"
-echo "Browser origin:  $DEMO_ORIGIN  (run 05-local-domain.sh, then open $DEMO_ORIGIN/demo/index.html)"
+echo "Browser origin:  $DEMO_ORIGIN  (run scripts/local-domain/05-local-domain.sh, then open $DEMO_ORIGIN/demo/index.html)"

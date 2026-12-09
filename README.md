@@ -32,14 +32,14 @@
 
 两个实测到的平台行为叠加，决定了演示入口必须用一个"真实的自定义域名"：
 
-1. **只改 `CorsConfiguration` 不会触发新的 API deployment**（2026-12-09 用 `MaxAge` 探针证实：改成 601 后预检仍返回 600，`get-deployments` 里 stage 绑定的还是几天前的 deployment）。所以给已有 API 新增 Origin 后，`get-api` 明明显示新配置，运行时却完全按旧快照应答。`02-deploy.sh` 末尾的 `refresh_stage()` 会对 A/B/C 各做一次"关 auto-deploy → `create-deployment` → 开 auto-deploy"，强制刷新。
+1. **只改 `CorsConfiguration` 不会触发新的 API deployment**（2026-12-09 用 `MaxAge` 探针证实：改成 601 后预检仍返回 600，`get-deployments` 里 stage 绑定的还是几天前的 deployment）。所以给已有 API 新增 Origin 后，`get-api` 明明显示新配置，运行时却完全按旧快照应答。`scripts/02-deploy.sh` 末尾的 `refresh_stage()` 会对 A/B/C 各做一次"关 auto-deploy → `create-deployment` → 开 auto-deploy"，强制刷新。
 2. 2026-12-08 曾据此误判为"execute-api 域名作为 Origin 拿不到 CORS 头"——当时后加的 Origin 全都没生效，只有初始创建时就在列表里的域名正常，现象与"deployment 未刷新"完全一致。
 
 因此沙箱不依赖 execute-api 域名之间的跨域行为，直接用**本机虚拟域名**复现正式环境的三域名形态：
 
 | 本机设置 | 作用 |
 |---|---|
-| `local-domain/proxy.go` → `scp-sandbox-local-proxy.exe` | 监听 `127.0.0.1:443`，按 Host 把请求原样转发到线上 A/B/C（只改 Host 头） |
+| `scripts/local-domain/proxy.go` → `scp-sandbox-local-proxy.exe` | 监听 `127.0.0.1:443`，按 Host 把请求原样转发到线上 A/B/C（只改 Host 头） |
 | 自签根 CA + SAN 证书（`sbox-a/b/c.sandbox.local`） | 浏览器 HTTPS 绿锁；CA 装进**当前用户**受信任根，不需要管理员 |
 | hosts 三行 `127.0.0.1 sbox-*.sandbox.local` | 需要一次 UAC 提权，脚本自动处理 |
 
@@ -53,7 +53,7 @@
 | A 签发 stack / API | `scp-jwt-issuer-sandbox` / https://aqdopohkr3.execute-api.ap-east-1.amazonaws.com |
 | B 鉴权 stack / API | `scp-jwt-sandbox` / https://x3vmuf9o14.execute-api.ap-east-1.amazonaws.com |
 | C 演示 stack / API | `scp-jwt-demo-sandbox` / https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com |
-| 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html**（需先跑 `local-domain/05-local-domain.sh`） |
+| 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html**（需先跑 `scripts/local-domain/05-local-domain.sh`） |
 | 页面使用的 A/B | `https://sbox-a.sandbox.local` / `https://sbox-b.sandbox.local`（由 `PUBLIC_*` 参数写入 `config.js`） |
 | Issuer / Audience / scope | `https://aqdopohkr3.../oidc` / `scp-admin` / `scp/payinadmin` |
 | KMS 密钥 | `alias/scp-admin-jwt-sandbox`，KeyId `d0289c6f-1f8e-44da-8338-4b538bad4211`，RSA_2048 SIGN_VERIFY |
@@ -73,41 +73,41 @@ CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slot
 | `demo/demo_handler.py` | 返回 index/app.html，按 env 动态生成 `config.js`（`tokenEndpoint`→A，`apiUrl`→B） |
 | `demo/index.html` | 主页面模拟：签发 token、fragment 注入 iframe、postMessage 续签 |
 | `demo/app.html` | 子前端模拟：收 token 清地址栏、带 token 调接口、剩余 <45s 自动续签 |
-| `01-setup-key.sh` | 建 KMS 密钥、导出公钥、生成 `jwks.json`（幂等） |
-| `02-deploy.sh` | A → 等 discovery → B → C，地址写入 `sandbox.env` |
-| `03-verify.sh` | §7.3 a–g + 伪造/混淆 + **跨域 200/401/403 响应头断言 + A 的 CORS + C 的页面/config.js** |
-| `04-web.sh` | 本地 `http://127.0.0.1:8800` 演示（不依赖虚拟域名） |
-| `make_jwks.py`、`mint_token.py` | JWKS 生成；命令行签 token（伪造/过期等负向用例） |
-| `99-teardown.sh` | 按 C → B → A 删 stack，KMS 排入 7 天删除等待期 |
-| `local-domain/05-local-domain.sh` | 一键配置本机虚拟域名（证书、CA 信任、hosts、启动代理） |
-| `local-domain/06-remove-local-domain.sh` | 撤掉 hosts、CA、代理进程 |
-| `local-domain/proxy.go` | 本机 TLS 反向代理源码（Go 标准库，无第三方依赖） |
-| `local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
+| `scripts/01-setup-key.sh` | 建 KMS 密钥、导出公钥、生成 `jwks.json`（幂等） |
+| `scripts/02-deploy.sh` | A → 等 discovery → B → C，地址写入 `sandbox.env` |
+| `scripts/03-verify.sh` | §7.3 a–g + 伪造/混淆 + **跨域 200/401/403 响应头断言 + A 的 CORS + C 的页面/config.js** |
+| `scripts/04-web.sh` | 本地 `http://127.0.0.1:8800` 演示（不依赖虚拟域名） |
+| `scripts/make_jwks.py`、`scripts/mint_token.py` | JWKS 生成；命令行签 token（伪造/过期等负向用例） |
+| `scripts/99-teardown.sh` | 按 C → B → A 删 stack，KMS 排入 7 天删除等待期 |
+| `scripts/local-domain/05-local-domain.sh` | 一键配置本机虚拟域名（证书、CA 信任、hosts、启动代理） |
+| `scripts/local-domain/06-remove-local-domain.sh` | 撤掉 hosts、CA、代理进程 |
+| `scripts/local-domain/proxy.go` | 本机 TLS 反向代理源码（Go 标准库，无第三方依赖） |
+| `scripts/local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
 
-运行时产物（可删、可重新生成）：`*.packaged.yaml`（`cloudformation package` 输出）、`local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。
+运行时产物（可删、可重新生成）：`*.packaged.yaml`（`cloudformation package` 输出）、`scripts/local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。
 
 ## 使用
 
 ```bash
 # 克隆后先准备本地配置（不入库）：cp sandbox.env.example sandbox.env 并填入 KEY_ID / PROFILE / REGION
-cd W:/QoderCN/scp-admin-auth/sandbox
-bash 01-setup-key.sh                  # 首次或密钥被删后
-bash 02-deploy.sh                     # A → B → C 三个 stack
-bash 03-verify.sh                     # CLI 全量用例（含跨域响应头断言）
+cd lambda-jwt                         # 仓库根目录（含 issuer/ protected/ demo/ scripts/）
+bash scripts/01-setup-key.sh                  # 首次或密钥被删后
+bash scripts/02-deploy.sh                     # A → B → C 三个 stack
+bash scripts/03-verify.sh                     # CLI 全量用例（含跨域响应头断言）
 
-bash local-domain/05-local-domain.sh  # 本机虚拟域名（会弹一次 UAC，请允许）
+bash scripts/local-domain/05-local-domain.sh  # 本机虚拟域名（会弹一次 UAC，请允许）
 # 浏览器打开 https://sbox-c.sandbox.local/demo/index.html
 
-bash 04-web.sh                        # 备选：纯本地 8800 演示
-bash local-domain/06-remove-local-domain.sh   # 撤掉本机虚拟域名
-bash 99-teardown.sh                   # 清理线上（KMS 7 天后才真正删除）
+bash scripts/04-web.sh                        # 备选：纯本地 8800 演示
+bash scripts/local-domain/06-remove-local-domain.sh   # 撤掉本机虚拟域名
+bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才真正删除）
 ```
 
 网页操作：点「签发 token 并打开子前端」→ iframe 里「调用受保护接口」看 **200** 和 claims；「不带 token 调用」看 **401**；scope 选 `scp/kycadmin` 重新打开看 **403**；「立即续签」走 postMessage 跨域直连 A；有效期填 90 可观察自动续签。
 
 直接打开 `https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
 
-命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
+命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert scripts/local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
 
 ## 实测结论
 
@@ -125,12 +125,12 @@ bash 99-teardown.sh                   # 清理线上（KMS 7 天后才真正删�
 - 路由 `UPDATE_FAILED` 回滚可能把 integration/route 删空而 stack 仍记录 `CREATE_COMPLETE`（A、B 各遇到一次），此时普通 deploy 不会重建，只能删 stack 重建。
 - HTTP API 不支持 Gateway Responses 自定义错误响应头，无法给 authorizer 的 401/403 补头；Lambda 自行返回 CORS 头覆盖不了网关直返的错误，不能作为主方案。Origin 匹配成功时，网关直接返回的 401/403 也会带 CORS 头。
 - 操作教训：排查 CORS 时用 `aws apigatewayv2 update-api` 手工改配置会让 stack 与实际 API drift。**生产环境所有配置变更走模板**；`update-stage`/`create-deployment` 只是部署动作，安全。
-- 部署顺序：B 的 Authorizer 创建时网关会拉 A 的 discovery，因此 A 必须先部署且 discovery 可访问；C 依赖 A/B 的地址，`02-deploy.sh` 已按 A → B → C 编排。
-- 同名函数约束：`scp-sandbox-payinadmin-demo-function` 从 B stack 移到 C stack，必须先完成 B 的更新（删除该函数）再部署 C，`02-deploy.sh` 串行执行天然满足。
+- 部署顺序：B 的 Authorizer 创建时网关会拉 A 的 discovery，因此 A 必须先部署且 discovery 可访问；C 依赖 A/B 的地址，`scripts/02-deploy.sh` 已按 A → B → C 编排。
+- 同名函数约束：`scp-sandbox-payinadmin-demo-function` 从 B stack 移到 C stack，必须先完成 B 的更新（删除该函数）再部署 C，`scripts/02-deploy.sh` 串行执行天然满足。
 
 **最终验收（2026-12-09，三 stack + 本机虚拟域名）**
 
-- `03-verify.sh` **38/38 PASS**：§7.3 全部用例 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
+- `scripts/03-verify.sh` **38/38 PASS**：§7.3 全部用例 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
 - 浏览器（Qoder 内置 Chromium，信任本机 CA）打开 `https://sbox-c.sandbox.local/demo/index.html` 实测：
   | 操作 | 页面直接显示 |
   |---|---|

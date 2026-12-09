@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export MSYS2_ARG_CONV_EXCL='*'
-source ../sandbox.env
+source ../../sandbox.env
 export ISSUER_API_URL PROTECTED_API_URL DEMO_API_URL DEMO_ORIGIN
 : "${ISSUER_API_URL:?run 02-deploy.sh first}"
 : "${PROTECTED_API_URL:?run 02-deploy.sh first}"

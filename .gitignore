@@ -15,9 +15,9 @@ demo/config.js
 jwks.json
 
 # local-domain: private keys, certificates, generated mapping, binary, logs
-local-domain/ca.*
-local-domain/site.*
-local-domain/san.ext
-local-domain/upstreams.json
-local-domain/*.exe
-local-domain/proxy.log
+scripts/local-domain/ca.*
+scripts/local-domain/site.*
+scripts/local-domain/san.ext
+scripts/local-domain/upstreams.json
+scripts/local-domain/*.exe
+scripts/local-domain/proxy.log

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Serve the demo pages on http://127.0.0.1:8800 (origin is in the A/B CORS allowlists).
-# Online equivalent: run local-domain/05-local-domain.sh and use https://sbox-c.sandbox.local.
+# Online equivalent: run scripts/local-domain/05-local-domain.sh and use https://sbox-c.sandbox.local.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 source sandbox.env
 : "${PROTECTED_API_URL:?run 02-deploy.sh first}"
 : "${DEMO_API_URL:?run 02-deploy.sh first}"

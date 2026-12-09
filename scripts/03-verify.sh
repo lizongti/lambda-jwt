@@ -4,7 +4,7 @@
 # CORS is checked by sending Origin: $DEMO_ORIGIN straight to the execute-api hosts:
 # the gateway only looks at the Origin header, so the local proxy is not needed here.
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 export MSYS2_ARG_CONV_EXCL='*'
 source sandbox.env
 export ISSUER_API_URL PROTECTED_API_URL DEMO_API_URL DEMO_ORIGIN PUBLIC_ISSUER_URL PUBLIC_PROTECTED_URL
@@ -18,12 +18,12 @@ PATH_POST="/api/$SVC/v1/admin-callback-domain"
 ORIGIN="$DEMO_ORIGIN"
 
 echo "Minting tokens via KMS Sign ..."
-TOKEN=$(python mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin)
-OTHER=$(python mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/kycadmin)
-EXPIRED=$(python mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --expired)
-BADAUD=$(python mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --aud wrong-audience)
-BADISS=$(python mint_token.py --key-id "$KEY_ID" --issuer "https://evil.example.com/oidc" --scope scp/payinadmin)
-TAMPERED=$(python mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --tamper)
+TOKEN=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin)
+OTHER=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/kycadmin)
+EXPIRED=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --expired)
+BADAUD=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --aud wrong-audience)
+BADISS=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "https://evil.example.com/oidc" --scope scp/payinadmin)
+TAMPERED=$(python scripts/mint_token.py --key-id "$KEY_ID" --issuer "$ISSUER" --scope scp/payinadmin --tamper)
 
 PASS=0; FAIL=0
 : > verify-report.txt

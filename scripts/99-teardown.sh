@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Remove the three sandbox stacks (demo -> protected -> issuer) and schedule the KMS
 # key for deletion (7-day window). Local virtual domains are removed separately by
-# local-domain/06-remove-local-domain.sh.
+# scripts/local-domain/06-remove-local-domain.sh.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 export MSYS2_ARG_CONV_EXCL='*'
 source sandbox.env
 
@@ -20,4 +20,4 @@ echo "Scheduling KMS key $KEY_ID for deletion in 7 days ..."
 aws kms schedule-key-deletion --profile "$PROFILE" --region "$REGION" \
   --key-id "$KEY_ID" --pending-window-in-days 7
 
-echo "Done. Local files kept for reference: sandbox.env jwks.json local-domain/"
+echo "Done. Local files kept for reference: sandbox.env jwks.json scripts/local-domain/"

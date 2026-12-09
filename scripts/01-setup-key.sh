@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create the KMS RSA_2048 signing key (plan section 3.1) and derive the JWKS.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 export MSYS2_ARG_CONV_EXCL='*'
 
 PROFILE=aws-3
@@ -29,6 +29,6 @@ echo "Exporting public key and building JWKS ..."
 aws kms get-public-key --profile "$PROFILE" --region "$REGION" \
   --key-id "$KEY_ID" --query PublicKey --output text | tr -d '\r\n' | base64 -d > public.der
 MODULUS=$(openssl rsa -pubin -inform DER -in public.der -noout -modulus | cut -d= -f2)
-python make_jwks.py --key-id "$KEY_ID" --modulus "$MODULUS" > jwks.json
+python scripts/make_jwks.py --key-id "$KEY_ID" --modulus "$MODULUS" > jwks.json
 echo "jwks.json written:"
 cat jwks.json
