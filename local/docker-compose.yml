@@ -1,0 +1,13 @@
+services:
+  proxy:
+    build: .
+    container_name: scp-sandbox-local-proxy
+    ports:
+      - "127.0.0.1:443:443"
+    volumes:
+      - ./certs:/certs
+    env_file:
+      - ../sandbox.env
+    environment:
+      LISTEN_ADDR: 0.0.0.0:443
+    restart: unless-stopped

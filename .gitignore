@@ -21,3 +21,9 @@ scripts/local-domain/san.ext
 scripts/local-domain/upstreams.json
 scripts/local-domain/*.exe
 scripts/local-domain/proxy.log
+
+# Docker-based local-domain runtime artifacts
+local/certs/
+local/.env
+local/*.log
+

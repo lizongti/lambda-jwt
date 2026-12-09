@@ -4,6 +4,30 @@ Description: >
   SCP admin JWT sandbox issuer. Plays the admin-api role from the plan section 2:
   signs short-lived RS256 JWTs with KMS and serves OIDC discovery plus JWKS.
 
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 128
+    Timeout: 30
+    EphemeralStorage:
+      Size: 512
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+  HttpApi:
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+    DefaultRouteSettings:
+      DetailedMetricsEnabled: true
+
 Parameters:
   KmsKeyId:
     Type: String
@@ -31,15 +55,18 @@ Resources:
         AllowMethods: [GET, POST, OPTIONS]
         MaxAge: 600
 
+  IssuerFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/scp-sandbox-issuer-function
+      RetentionInDays: 14
+
   IssuerFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: scp-sandbox-issuer-function
-      Runtime: python3.12
       Handler: index.handler
       CodeUri: ./
-      MemorySize: 128
-      Timeout: 30
       Environment:
         Variables:
           JWKS_B64: !Ref JwksB64

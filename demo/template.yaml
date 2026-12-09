@@ -5,6 +5,30 @@ Description: >
   simulation pages only; the browser calls the issuer (A) and the protected API (B)
   cross-origin, so there is no server-side mint proxy here.
 
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 128
+    Timeout: 30
+    EphemeralStorage:
+      Size: 512
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+  HttpApi:
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+    DefaultRouteSettings:
+      DetailedMetricsEnabled: true
+
 Parameters:
   Component:
     Type: String
@@ -22,15 +46,18 @@ Resources:
     Properties:
       Name: !Sub "scp-sandbox-${Component}-demo-httpapi"
 
+  DemoFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/scp-sandbox-${Component}-demo-function"
+      RetentionInDays: 14
+
   DemoFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "scp-sandbox-${Component}-demo-function"
-      Runtime: python3.12
       Handler: demo_handler.handler
       CodeUri: ./
-      MemorySize: 128
-      Timeout: 30
       Environment:
         Variables:
           PROTECTED_API_URL: !Ref ProtectedApiUrl

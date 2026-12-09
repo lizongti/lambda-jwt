@@ -4,6 +4,30 @@ Description: >
   SCP admin JWT authorizer sandbox (payinadmin replica).
   Verifies the gateway-side design of the SCP admin JWT authorizer plan, section 4.
 
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 128
+    Timeout: 30
+    EphemeralStorage:
+      Size: 512
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+  HttpApi:
+    Tags:
+      Project: scp-admin-jwt-sandbox
+      Environment: sandbox
+      ManagedBy: SAM
+    DefaultRouteSettings:
+      DetailedMetricsEnabled: true
+
 Parameters:
   Component:
     Type: String
@@ -31,14 +55,17 @@ Resources:
         AllowMethods: [GET, POST, PUT, DELETE, OPTIONS]
         MaxAge: 600
 
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/scp-sandbox-${Component}-function"
+      RetentionInDays: 14
+
   Function:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "scp-sandbox-${Component}-function"
-      Runtime: python3.12
       Handler: index.handler
-      MemorySize: 128
-      Timeout: 30
       Environment:
         Variables:
           COMPONENT: !Ref Component

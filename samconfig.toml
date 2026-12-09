@@ -1,0 +1,43 @@
+version = 0.1
+
+# Shared defaults for all three stacks.
+[default.global.parameters]
+stack_name = "scp-jwt-issuer-sandbox"
+region = "ap-east-1"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = false
+fail_on_empty_changeset = false
+resolve_s3 = true
+
+# Deploy with: sam deploy --config-env issuer
+[issuer.deploy.parameters]
+stack_name = "scp-jwt-issuer-sandbox"
+template_file = "issuer/template.yaml"
+s3_prefix = "scp-jwt-issuer-sandbox"
+parameter_overrides = [
+  'KmsKeyId="<your-kms-rsa-2048-key-id>"',
+  'JwksB64="<base64-of-jwks.json>"',
+  'DemoOrigin="https://sbox-c.sandbox.local"'
+]
+
+# Deploy with: sam deploy --config-env protected
+[protected.deploy.parameters]
+stack_name = "scp-jwt-sandbox"
+template_file = "protected/template.yaml"
+s3_prefix = "scp-jwt-sandbox"
+parameter_overrides = [
+  'Component="payinadmin"',
+  'JwtIssuer="<issuer-output-issuer>"',
+  'DemoOrigin="https://sbox-c.sandbox.local"'
+]
+
+# Deploy with: sam deploy --config-env demo
+[demo.deploy.parameters]
+stack_name = "scp-jwt-demo-sandbox"
+template_file = "demo/template.yaml"
+s3_prefix = "scp-jwt-demo-sandbox"
+parameter_overrides = [
+  'Component="payinadmin"',
+  'ProtectedApiUrl="<protected-output-http-api-url>"',
+  'IssuerApiUrl="<issuer-output-issuer-api-url>"'
+]

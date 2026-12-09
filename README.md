@@ -70,6 +70,7 @@ CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slot
 | `issuer/template.yaml`、`issuer/index.py` | 域名 A：KMS Sign 签 RS256 JWT（§2.1 claims）+ OIDC discovery/JWKS |
 | `protected/template.yaml`、`protected/index.py` | 域名 B：§4 全部网关配置 + payinadmin 复刻 echo（回显 routeKey/rawPath/claims） |
 | `demo/template.yaml` | 域名 C 的独立 stack：HttpApi + DemoFunction，仅 `GET /demo`、`GET /demo/{proxy+}` |
+| `samconfig.toml` | SAM CLI 三 stack 部署配置（`sam deploy --config-env issuer/protected/demo`） |
 | `demo/demo_handler.py` | 返回 index/app.html，按 env 动态生成 `config.js`（`tokenEndpoint`→A，`apiUrl`→B） |
 | `demo/index.html` | 主页面模拟：签发 token、fragment 注入 iframe、postMessage 续签 |
 | `demo/app.html` | 子前端模拟：收 token 清地址栏、带 token 调接口、剩余 <45s 自动续签 |
@@ -83,6 +84,7 @@ CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slot
 | `scripts/local-domain/06-remove-local-domain.sh` | 撤掉 hosts、CA、代理进程 |
 | `scripts/local-domain/proxy.go` | 本机 TLS 反向代理源码（Go 标准库，无第三方依赖） |
 | `scripts/local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
+| `local/` | Docker Compose 版本机虚拟域名：证书生成 + 反代容器化，hosts/CA 仍由 PowerShell 脚本处理 |
 
 运行时产物（可删、可重新生成）：`*.packaged.yaml`（`cloudformation package` 输出）、`scripts/local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。
 
@@ -98,6 +100,10 @@ bash scripts/03-verify.sh                     # CLI 全量用例（含跨域响�
 bash scripts/local-domain/05-local-domain.sh  # 本机虚拟域名（会弹一次 UAC，请允许）
 # 浏览器打开 https://sbox-c.sandbox.local/demo/index.html
 
+# 或者使用 Docker Compose 版：
+# cd local && docker compose up -d --build
+# powershell -NoProfile -ExecutionPolicy Bypass -File local/setup-host.ps1
+
 bash scripts/04-web.sh                        # 备选：纯本地 8800 演示
 bash scripts/local-domain/06-remove-local-domain.sh   # 撤掉本机虚拟域名
 bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才真正删除）
@@ -108,6 +114,26 @@ bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才�
 直接打开 `https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
 
 命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert scripts/local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
+
+## SAM 配置说明
+
+三个 `template.yaml` 已通过 `Globals` 统一了运行时与可观测性配置：
+
+- **运行时**：Python 3.12 + `arm64` 架构，128 MB 内存，30 s 超时，512 MB 临时存储。
+- **日志**：Lambda 显式 `LogGroup` 保留 14 天，`LoggingConfig.LogFormat: JSON` 输出结构化日志。
+- **追踪**：`Tracing: Active` 启用 AWS X-Ray（SAM 自动附加所需 IAM 权限）。
+- **标签**：所有 Lambda / HTTP API 统一打上 `Project`、`Environment`、`ManagedBy` 标签。
+- **指标**：HTTP API 开启 `DetailedMetricsEnabled`。
+
+根目录另附 `samconfig.toml`，可用 SAM CLI 分别部署三个 stack：
+
+```bash
+sam deploy --config-env issuer      # A：签发方
+sam deploy --config-env protected   # B：鉴权方
+sam deploy --config-env demo        # C：演示页
+```
+
+> 现有 `scripts/02-deploy.sh` 仍使用 `aws cloudformation package/deploy`，与 `samconfig.toml` 互不冲突；按团队习惯任选其一。
 
 ## 实测结论
 
