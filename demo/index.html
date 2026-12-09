@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>主站模拟 · admin-web（签发并注入 token）</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; background: #f5f6f8; color: #222; }
+  h1 { font-size: 18px; }
+  .panel { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  label { display: inline-block; margin-right: 16px; font-size: 13px; }
+  input, select { padding: 4px 6px; font-size: 13px; }
+  button { padding: 6px 14px; font-size: 13px; cursor: pointer; background: #2456d8; color: #fff; border: 0; border-radius: 4px; }
+  pre { background: #1e1e24; color: #b8e6a0; padding: 12px; border-radius: 6px; font-size: 12px; min-height: 60px; white-space: pre-wrap; word-break: break-all; }
+  iframe { width: 100%; height: 560px; border: 1px solid #ccc; border-radius: 8px; background: #fff; }
+  .muted { color: #777; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>主站模拟（admin-web 角色）</h1>
+<div class="panel">
+  <div class="muted">签发方 Lambda：<span id="issuer"></span> ｜ 受保护 Lambda：<span id="api"></span></div>
+  <p>
+    <label>账号 <input id="account" value="sandbox_operator"></label>
+    <label>scope
+      <select id="scope">
+        <option value="scp/payinadmin">scp/payinadmin（有权限）</option>
+        <option value="scp/kycadmin">scp/kycadmin（演示 403）</option>
+      </select>
+    </label>
+    <label>有效期(秒) <input id="lifetime" type="number" value="900" min="60" max="900" style="width:64px"></label>
+    <button id="open">签发 token 并打开子前端</button>
+  </p>
+  <div class="muted">有效期填 90 可演示自动续签：子前端在剩余 &lt;45 秒时通过 postMessage 请求本页面重新签发。</div>
+</div>
+<pre id="log">尚未签发</pre>
+<iframe id="frame" src="about:blank" title="scp-sub-app"></iframe>
+<script src="config.js"></script>
+<script>
+const frame = document.getElementById('frame');
+const logEl = document.getElementById('log');
+document.getElementById('issuer').textContent = window.SANDBOX.tokenEndpoint;
+document.getElementById('api').textContent = window.SANDBOX.apiUrl;
+
+function log(msg) {
+  logEl.textContent = new Date().toLocaleTimeString() + '  ' + msg + '\n' + logEl.textContent;
+}
+
+async function mint(scope) {
+  const res = await fetch(window.SANDBOX.tokenEndpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      scope: scope,
+      account: document.getElementById('account').value,
+      lifetime: Number(document.getElementById('lifetime').value)
+    })
+  });
+  if (!res.ok) throw new Error('签发失败 HTTP ' + res.status);
+  return res.json();
+}
+
+document.getElementById('open').onclick = async () => {
+  try {
+    const scope = document.getElementById('scope').value;
+    const d = await mint(scope);
+    log('已签发 scope=' + d.scope + ' account=' + d.account + ' expiresIn=' + d.expiresIn + 's，经 URL fragment 注入 iframe');
+    const src = 'app.html#api=' + encodeURIComponent(window.SANDBOX.apiUrl) + '&scp_token=' + d.token;
+    frame.src = 'about:blank';
+    setTimeout(() => { frame.src = src; }, 100);
+  } catch (e) { log(e.message); }
+};
+
+window.addEventListener('message', async (ev) => {
+  if (!ev.data || ev.data.type !== 'scp-token-refresh') return;
+  try {
+    const d = await mint(ev.data.scope || 'scp/payinadmin');
+    frame.contentWindow.postMessage({type: 'scp-token', token: d.token, expiresAt: d.expiresAt}, '*');
+    log('续签完成 scope=' + d.scope + ' expiresIn=' + d.expiresIn + 's，已 postMessage 回子前端');
+  } catch (e) { log('续签失败: ' + e.message); }
+});
+</script>
+</body>
+</html>

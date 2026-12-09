@@ -1,0 +1,92 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  SCP admin JWT sandbox issuer. Plays the admin-api role from the plan section 2:
+  signs short-lived RS256 JWTs with KMS and serves OIDC discovery plus JWKS.
+
+Parameters:
+  KmsKeyId:
+    Type: String
+    Description: KMS RSA_2048 SIGN_VERIFY key id used for signing
+  JwksB64:
+    Type: String
+    Description: base64 of the JWKS document served at /oidc/jwks.json
+  DemoOrigin:
+    Type: String
+    Description: browser origin of the demo site (domain C), allowed by CORS
+    Default: https://sbox-c.sandbox.local
+
+Resources:
+  IssuerApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: scp-sandbox-issuer-httpapi
+      CorsConfiguration:
+        AllowOrigins:
+          - http://127.0.0.1:8800
+          - https://admin.slots-patch.com
+          - https://www.luckycasinocenter.com
+          - !Ref DemoOrigin
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, OPTIONS]
+        MaxAge: 600
+
+  IssuerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: scp-sandbox-issuer-function
+      Runtime: python3.12
+      Handler: index.handler
+      CodeUri: ./
+      MemorySize: 128
+      Timeout: 30
+      Environment:
+        Variables:
+          JWKS_B64: !Ref JwksB64
+          KMS_KEY_ID: !Ref KmsKeyId
+      Policies:
+        - Statement:
+            Effect: Allow
+            Action: [kms:Sign]
+            Resource: !Sub "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/${KmsKeyId}"
+
+  IssuerRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref IssuerApi
+      RouteKey: "$default"
+      Target: !Sub "integrations/${IssuerIntegration}"
+
+  # Explicit route so that the API always has a deployable route: API Gateway refuses
+  # create-deployment for APIs whose only route is $default, and changing only
+  # CorsConfiguration never triggers a new deployment (verified 2026-12-09).
+  IssuerProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref IssuerApi
+      RouteKey: "ANY /{proxy+}"
+      Target: !Sub "integrations/${IssuerIntegration}"
+
+  IssuerIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref IssuerApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt IssuerFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  IssuerPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref IssuerFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${IssuerApi}/*"
+
+Outputs:
+  IssuerApiUrl:
+    Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com"
+  Issuer:
+    Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com/oidc"
+  TokenEndpoint:
+    Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com/token"

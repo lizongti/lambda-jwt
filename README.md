@@ -1,0 +1,143 @@
+# SCP admin JWT 鉴权沙箱（aws-3 / ap-east-1）
+
+按 `../SCP-admin网关JWT鉴权实施方案.md` 搭建的可运行测试场景，验证方案 §2（签发方）、§4（网关鉴权）、§5（前端无感传递）、§7.3（验证用例）。**纯临时工程，不使用 payin 业务代码。**
+
+## 形态：三个 Lambda · 三个 stack · 三个域名
+
+与正式环境一致——签发在域名 A、鉴权在域名 B、静态网页在域名 C，浏览器从 C **跨域直连** A 和 B。
+
+```
+域名 A  scp-jwt-issuer-sandbox    issuer/template.yaml + issuer/index.py
+        POST /token、GET /oidc/*            ← 浏览器从 C 跨域签发
+域名 B  scp-jwt-sandbox           protected/template.yaml + protected/index.py
+        HttpApi + JwtAuthorizer + 5 条鉴权路由 + 公开 OPTIONS + admin-notify-test
+域名 C  scp-jwt-demo-sandbox      demo/template.yaml + demo/*
+        只托管 index.html / app.html / config.js，无任何代理路由
+```
+
+```
+浏览器 https://sbox-c.sandbox.local/demo/index.html   （域名 C，模拟 admin-web）
+   │ ① POST https://sbox-a.sandbox.local/token         跨域直连 A 签发
+   │ ④ iframe fragment 注入 / postMessage 续签
+   ▼
+/demo/app.html（模拟 payin 子前端 gui-vue）
+   │ ⑤ Authorization: Bearer <jwt>
+   └─ POST https://sbox-b.sandbox.local/api/payinadmin/v1/...   跨域直连 B
+        ├─ 正确 scope      → 200 + claims
+        ├─ 无 token        → 401（网关返回，页面直接显示）
+        └─ scope 不匹配    → 403（网关返回，页面直接显示）
+```
+
+## 为什么需要本机虚拟域名（重要）
+
+两个实测到的平台行为叠加，决定了演示入口必须用一个"真实的自定义域名"：
+
+1. **只改 `CorsConfiguration` 不会触发新的 API deployment**（2026-12-09 用 `MaxAge` 探针证实：改成 601 后预检仍返回 600，`get-deployments` 里 stage 绑定的还是几天前的 deployment）。所以给已有 API 新增 Origin 后，`get-api` 明明显示新配置，运行时却完全按旧快照应答。`02-deploy.sh` 末尾的 `refresh_stage()` 会对 A/B/C 各做一次"关 auto-deploy → `create-deployment` → 开 auto-deploy"，强制刷新。
+2. 2026-12-08 曾据此误判为"execute-api 域名作为 Origin 拿不到 CORS 头"——当时后加的 Origin 全都没生效，只有初始创建时就在列表里的域名正常，现象与"deployment 未刷新"完全一致。
+
+因此沙箱不依赖 execute-api 域名之间的跨域行为，直接用**本机虚拟域名**复现正式环境的三域名形态：
+
+| 本机设置 | 作用 |
+|---|---|
+| `local-domain/proxy.go` → `scp-sandbox-local-proxy.exe` | 监听 `127.0.0.1:443`，按 Host 把请求原样转发到线上 A/B/C（只改 Host 头） |
+| 自签根 CA + SAN 证书（`sbox-a/b/c.sandbox.local`） | 浏览器 HTTPS 绿锁；CA 装进**当前用户**受信任根，不需要管理员 |
+| hosts 三行 `127.0.0.1 sbox-*.sandbox.local` | 需要一次 UAC 提权，脚本自动处理 |
+
+转发只是传输层透传：**CORS 判定、预检应答、401/403 全部由线上 API Gateway 真实返回**，不是本机伪造。三个 Lambda 始终在线上运行。
+
+## 已部署资源（2026-12-09）
+
+| 项 | 值 |
+|---|---|
+| 账号 / 区域 | 255491288557（profile `aws-3`）/ ap-east-1 |
+| A 签发 stack / API | `scp-jwt-issuer-sandbox` / https://aqdopohkr3.execute-api.ap-east-1.amazonaws.com |
+| B 鉴权 stack / API | `scp-jwt-sandbox` / https://x3vmuf9o14.execute-api.ap-east-1.amazonaws.com |
+| C 演示 stack / API | `scp-jwt-demo-sandbox` / https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com |
+| 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html**（需先跑 `local-domain/05-local-domain.sh`） |
+| 页面使用的 A/B | `https://sbox-a.sandbox.local` / `https://sbox-b.sandbox.local`（由 `PUBLIC_*` 参数写入 `config.js`） |
+| Issuer / Audience / scope | `https://aqdopohkr3.../oidc` / `scp-admin` / `scp/payinadmin` |
+| KMS 密钥 | `alias/scp-admin-jwt-sandbox`，KeyId `d0289c6f-1f8e-44da-8338-4b538bad4211`，RSA_2048 SIGN_VERIFY |
+| Lambda（3 个） | `scp-sandbox-issuer-function`、`scp-sandbox-payinadmin-function`、`scp-sandbox-payinadmin-demo-function` |
+
+> A、B 的 API ID 在 2026-12-09 重建过（旧 API 的资源在 CloudFormation 回滚中被删空），C 未变。以 `sandbox.env` 为准。
+
+CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slots-patch.com`、`https://www.luckycasinocenter.com`、`https://sbox-c.sandbox.local`（由参数 `DemoOrigin` 注入）。**生产不要用 `*`，用精确自定义域名。**
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `issuer/template.yaml`、`issuer/index.py` | 域名 A：KMS Sign 签 RS256 JWT（§2.1 claims）+ OIDC discovery/JWKS |
+| `protected/template.yaml`、`protected/index.py` | 域名 B：§4 全部网关配置 + payinadmin 复刻 echo（回显 routeKey/rawPath/claims） |
+| `demo/template.yaml` | 域名 C 的独立 stack：HttpApi + DemoFunction，仅 `GET /demo`、`GET /demo/{proxy+}` |
+| `demo/demo_handler.py` | 返回 index/app.html，按 env 动态生成 `config.js`（`tokenEndpoint`→A，`apiUrl`→B） |
+| `demo/index.html` | 主页面模拟：签发 token、fragment 注入 iframe、postMessage 续签 |
+| `demo/app.html` | 子前端模拟：收 token 清地址栏、带 token 调接口、剩余 <45s 自动续签 |
+| `01-setup-key.sh` | 建 KMS 密钥、导出公钥、生成 `jwks.json`（幂等） |
+| `02-deploy.sh` | A → 等 discovery → B → C，地址写入 `sandbox.env` |
+| `03-verify.sh` | §7.3 a–g + 伪造/混淆 + **跨域 200/401/403 响应头断言 + A 的 CORS + C 的页面/config.js** |
+| `04-web.sh` | 本地 `http://127.0.0.1:8800` 演示（不依赖虚拟域名） |
+| `make_jwks.py`、`mint_token.py` | JWKS 生成；命令行签 token（伪造/过期等负向用例） |
+| `99-teardown.sh` | 按 C → B → A 删 stack，KMS 排入 7 天删除等待期 |
+| `local-domain/05-local-domain.sh` | 一键配置本机虚拟域名（证书、CA 信任、hosts、启动代理） |
+| `local-domain/06-remove-local-domain.sh` | 撤掉 hosts、CA、代理进程 |
+| `local-domain/proxy.go` | 本机 TLS 反向代理源码（Go 标准库，无第三方依赖） |
+| `local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
+
+运行时产物（可删、可重新生成）：`*.packaged.yaml`（`cloudformation package` 输出）、`local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。
+
+## 使用
+
+```bash
+# 克隆后先准备本地配置（不入库）：cp sandbox.env.example sandbox.env 并填入 KEY_ID / PROFILE / REGION
+cd W:/QoderCN/scp-admin-auth/sandbox
+bash 01-setup-key.sh                  # 首次或密钥被删后
+bash 02-deploy.sh                     # A → B → C 三个 stack
+bash 03-verify.sh                     # CLI 全量用例（含跨域响应头断言）
+
+bash local-domain/05-local-domain.sh  # 本机虚拟域名（会弹一次 UAC，请允许）
+# 浏览器打开 https://sbox-c.sandbox.local/demo/index.html
+
+bash 04-web.sh                        # 备选：纯本地 8800 演示
+bash local-domain/06-remove-local-domain.sh   # 撤掉本机虚拟域名
+bash 99-teardown.sh                   # 清理线上（KMS 7 天后才真正删除）
+```
+
+网页操作：点「签发 token 并打开子前端」→ iframe 里「调用受保护接口」看 **200** 和 claims；「不带 token 调用」看 **401**；scope 选 `scp/kycadmin` 重新打开看 **403**；「立即续签」走 postMessage 跨域直连 A；有效期填 90 可观察自动续签。
+
+直接打开 `https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
+
+命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
+
+## 实测结论
+
+### 2026-12-08（两 stack 同源形态）
+
+- CLI 28/28 PASS：无 token 401、错误 scope 403、错误 aud/iss 401、篡改 401、过期 401、别名路径无法绕过、claims 原样传递、免鉴权回调 200。
+- 别名前缀的 CORS 预检必须补 `OPTIONS /live|next|prev|latest/{proxy+}` 四条公开路由，否则命中 `ANY /<alias>/{proxy+}` 被拦成 401（§4.3 已回写）。
+- 网关自动应答的预检状态码是 200，不是文档示例假设的 204。
+- iframe 同路径只改 hash 不会重载，重新签发注入须先置 `about:blank`；postMessage 续签不受影响。
+
+### 2026-12-09（三 stack 跨域形态）
+
+- **`CorsConfiguration` 变更不触发新 deployment**（见上节），这是本次最重要的发现，正式环境给 16 个 admin API 配 CORS 时必须带强制部署步骤。
+- API 只有 `$default` 一条路由时 `create-deployment` 报 `no valid routes`，所以 issuer 模板额外保留了 `ANY /{proxy+}` 显式路由；`$default` 路由本身不能直接改 `RouteKey`。
+- 路由 `UPDATE_FAILED` 回滚可能把 integration/route 删空而 stack 仍记录 `CREATE_COMPLETE`（A、B 各遇到一次），此时普通 deploy 不会重建，只能删 stack 重建。
+- HTTP API 不支持 Gateway Responses 自定义错误响应头，无法给 authorizer 的 401/403 补头；Lambda 自行返回 CORS 头覆盖不了网关直返的错误，不能作为主方案。Origin 匹配成功时，网关直接返回的 401/403 也会带 CORS 头。
+- 操作教训：排查 CORS 时用 `aws apigatewayv2 update-api` 手工改配置会让 stack 与实际 API drift。**生产环境所有配置变更走模板**；`update-stage`/`create-deployment` 只是部署动作，安全。
+- 部署顺序：B 的 Authorizer 创建时网关会拉 A 的 discovery，因此 A 必须先部署且 discovery 可访问；C 依赖 A/B 的地址，`02-deploy.sh` 已按 A → B → C 编排。
+- 同名函数约束：`scp-sandbox-payinadmin-demo-function` 从 B stack 移到 C stack，必须先完成 B 的更新（删除该函数）再部署 C，`02-deploy.sh` 串行执行天然满足。
+
+**最终验收（2026-12-09，三 stack + 本机虚拟域名）**
+
+- `03-verify.sh` **38/38 PASS**：§7.3 全部用例 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
+- 浏览器（Qoder 内置 Chromium，信任本机 CA）打开 `https://sbox-c.sandbox.local/demo/index.html` 实测：
+  | 操作 | 页面直接显示 |
+  |---|---|
+  | 签发 token 并打开子前端 | `token 就绪：account=sandbox_operator scope=scp/payinadmin`，地址栏 fragment 已清除 |
+  | 调用受保护接口（带 token） | **HTTP 200**，回显 routeKey/rawPath/完整 claims |
+  | 不带 token 调用 | **HTTP 401** `{"message":"Unauthorized"}`（不是 `Failed to fetch`） |
+  | scope 改 `scp/kycadmin` 后调用 | **HTTP 403** `{"message":"Forbidden"}` |
+  | 免鉴权回调 admin-notify-test | **HTTP 200** `{"code":0,"message":"success"}` |
+  | 立即续签 | 收到主页面 postMessage 新 token，剩余秒数回升（865→898） |
+- 旧的二合一 `template.yaml`（protected+demo 同 API）已退役删除，三个目录各自的 `template.yaml` 是唯一来源。

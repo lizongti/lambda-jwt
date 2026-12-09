@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>子前端模拟 · payinadmin</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 20px; color: #222; }
+  h2 { font-size: 16px; }
+  #status { padding: 10px 12px; border-radius: 6px; background: #eee; font-size: 13px; margin-bottom: 12px; }
+  #status.ok { background: #e2f5e5; }
+  #status.warn { background: #fdeeda; }
+  button { padding: 6px 12px; font-size: 13px; margin: 0 8px 8px 0; cursor: pointer; border: 1px solid #bbb; border-radius: 4px; background: #fff; }
+  pre { background: #1e1e24; color: #a8d8f0; padding: 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+</style>
+</head>
+<body>
+<h2>payin 子前端模拟（gui-vue 角色）</h2>
+<div id="status">等待主页面注入 token…</div>
+<div>
+  <button id="call">调用受保护接口（带 token）</button>
+  <button id="callNoToken">不带 token 调用（预期 401）</button>
+  <button id="notify">免鉴权回调 admin-notify-test</button>
+  <button id="refresh">立即续签</button>
+</div>
+<pre id="out">尚无请求</pre>
+<script>
+let api = null, token = null, expiresAt = 0, scope = 'scp/payinadmin';
+const statusEl = document.getElementById('status');
+const outEl = document.getElementById('out');
+
+function decodePayload(t) {
+  const p = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+  return JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4)));
+}
+
+function renderStatus() {
+  if (!token) { statusEl.textContent = '等待主页面注入 token…'; return; }
+  const left = Math.max(0, Math.round((expiresAt - Date.now()) / 1000));
+  const p = decodePayload(token);
+  statusEl.className = left > 0 ? 'ok' : 'warn';
+  statusEl.textContent = 'token 就绪：account=' + p.account + ' scope=' + p.scope +
+    ' ｜ 剩余 ' + left + 's ｜ 地址栏 fragment 已清除：' + (location.hash === '');
+}
+
+function acceptToken(t, exp) {
+  token = t;
+  const p = decodePayload(t);
+  scope = p.scope;
+  expiresAt = (exp || p.exp) * 1000;
+  renderStatus();
+}
+
+const h = new URLSearchParams(location.hash.slice(1));
+if (h.get('scp_token')) {
+  api = h.get('api');
+  acceptToken(h.get('scp_token'));
+  history.replaceState(null, '', location.pathname);
+}
+
+window.addEventListener('message', (ev) => {
+  if (ev.data && ev.data.type === 'scp-token') {
+    acceptToken(ev.data.token, ev.data.expiresAt);
+    outEl.textContent = '收到主页面续签的新 token（' + new Date().toLocaleTimeString() + '）\n\n' + outEl.textContent;
+  }
+});
+
+setInterval(() => {
+  renderStatus();
+  if (token && expiresAt - Date.now() < 45000 && expiresAt - Date.now() > 0) {
+    parent.postMessage({type: 'scp-token-refresh', scope: scope}, '*');
+  }
+}, 10000);
+
+async function call(path, useToken) {
+  outEl.textContent = '请求中… ' + path;
+  try {
+    const headers = {'Content-Type': 'application/json'};
+    if (useToken) headers['Authorization'] = 'Bearer ' + token;
+    const res = await fetch(api + path, {method: 'POST', headers: headers, body: '{}'});
+    const text = await res.text();
+    outEl.textContent = 'HTTP ' + res.status + '\n' + text;
+  } catch (e) {
+    outEl.textContent = '请求失败: ' + e.message;
+  }
+}
+
+document.getElementById('call').onclick = () => call('/api/payinadmin/v1/admin-callback-domain', true);
+document.getElementById('callNoToken').onclick = () => call('/api/payinadmin/v1/admin-callback-domain', false);
+document.getElementById('notify').onclick = () => call('/api/payinadmin/v1/admin-notify-test', false);
+document.getElementById('refresh').onclick = () => parent.postMessage({type: 'scp-token-refresh', scope: scope}, '*');
+</script>
+</body>
+</html>

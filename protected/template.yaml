@@ -1,0 +1,323 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  SCP admin JWT authorizer sandbox (payinadmin replica).
+  Verifies the gateway-side design of the SCP admin JWT authorizer plan, section 4.
+
+Parameters:
+  Component:
+    Type: String
+    Default: payinadmin
+  JwtIssuer:
+    Type: String
+    Description: SCP admin JWT issuer, served by the separate issuer stack (plan section 4.1)
+  DemoOrigin:
+    Type: String
+    Description: browser origin of the demo site (domain C), allowed by CORS
+    Default: https://sbox-c.sandbox.local
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub "scp-sandbox-${Component}-httpapi"
+      CorsConfiguration:
+        AllowOrigins:
+          - http://127.0.0.1:8800
+          - https://admin.slots-patch.com
+          - https://www.luckycasinocenter.com
+          - !Ref DemoOrigin
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, PUT, DELETE, OPTIONS]
+        MaxAge: 600
+
+  Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "scp-sandbox-${Component}-function"
+      Runtime: python3.12
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 30
+      Environment:
+        Variables:
+          COMPONENT: !Ref Component
+      CodeUri: ./
+
+  Version:
+    Type: AWS::Lambda::Version
+    DependsOn: Function
+    Properties:
+      FunctionName: !Ref Function
+      Description: sandbox
+
+  LiveAlias:
+    Type: AWS::Lambda::Alias
+    DependsOn: Version
+    Properties:
+      FunctionName: !Ref Function
+      FunctionVersion: !GetAtt Version.Version
+      Name: live
+
+  PrevAlias:
+    Type: AWS::Lambda::Alias
+    DependsOn: Version
+    Properties:
+      FunctionName: !Ref Function
+      FunctionVersion: !GetAtt Version.Version
+      Name: prev
+
+  NextAlias:
+    Type: AWS::Lambda::Alias
+    DependsOn: Version
+    Properties:
+      FunctionName: !Ref Function
+      FunctionVersion: !GetAtt Version.Version
+      Name: next
+
+  LatestIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: Function
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Function.Arn
+      PayloadFormatVersion: "2.0"
+      RequestParameters:
+        overwrite:path: "/$request.path.proxy"
+
+  LatestRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: LatestIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "ANY /latest/{proxy+}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes:
+        - !Sub "scp/${Component}"
+      Target: !Sub "integrations/${LatestIntegration}"
+
+  LatestPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: Function
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/latest/*"
+
+  NextIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: NextAlias
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "${Function.Arn}:next"
+      PayloadFormatVersion: "2.0"
+      RequestParameters:
+        overwrite:path: "/$request.path.proxy"
+
+  NextRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: NextIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "ANY /next/{proxy+}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes:
+        - !Sub "scp/${Component}"
+      Target: !Sub "integrations/${NextIntegration}"
+
+  NextPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: NextAlias
+    Properties:
+      FunctionName: !Sub "${Function.Arn}:next"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/next/*"
+
+  PrevIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: PrevAlias
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "${Function.Arn}:prev"
+      PayloadFormatVersion: "2.0"
+      RequestParameters:
+        overwrite:path: "/$request.path.proxy"
+
+  PrevRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: PrevIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "ANY /prev/{proxy+}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes:
+        - !Sub "scp/${Component}"
+      Target: !Sub "integrations/${PrevIntegration}"
+
+  PrevPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: PrevAlias
+    Properties:
+      FunctionName: !Sub "${Function.Arn}:prev"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/prev/*"
+
+  LiveIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: LiveAlias
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "${Function.Arn}:live"
+      PayloadFormatVersion: "2.0"
+      RequestParameters:
+        overwrite:path: "/$request.path.proxy"
+
+  LiveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: LiveIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "ANY /live/{proxy+}"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes:
+        - !Sub "scp/${Component}"
+      Target: !Sub "integrations/${LiveIntegration}"
+
+  LivePermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: LiveAlias
+    Properties:
+      FunctionName: !Sub "${Function.Arn}:live"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/live/*"
+
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: LiveAlias
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub "${Function.Arn}:live"
+      PayloadFormatVersion: "2.0"
+
+  Route:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "$default"
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+      AuthorizationScopes:
+        - !Sub "scp/${Component}"
+      Target: !Sub "integrations/${Integration}"
+
+  Permission:
+    Type: AWS::Lambda::Permission
+    DependsOn: LiveAlias
+    Properties:
+      FunctionName: !Sub "${Function.Arn}:live"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/$default"
+
+  # plan section 4.3
+  JwtAuthorizer:
+    Type: AWS::ApiGatewayV2::Authorizer
+    Properties:
+      ApiId: !Ref HttpApi
+      Name: !Sub "scp-sandbox-${Component}-authorizer-jwt"
+      AuthorizerType: JWT
+      IdentitySource:
+        - "$request.header.Authorization"
+      JwtConfiguration:
+        Issuer: !Ref JwtIssuer
+        Audience:
+          - scp-admin
+
+  OptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${Integration}"
+
+  # plan section 4.3 fallback: alias-prefixed preflight is matched by ANY /<alias>/{proxy+}
+  # and gets 401 without these explicit public OPTIONS routes (confirmed by sandbox test e).
+  LiveOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: LiveIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /live/{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${LiveIntegration}"
+
+  NextOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: NextIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /next/{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${NextIntegration}"
+
+  PrevOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: PrevIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /prev/{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${PrevIntegration}"
+
+  LatestOptionsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: LatestIntegration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "OPTIONS /latest/{proxy+}"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${LatestIntegration}"
+
+  # plan section 4.4 (payinadmin only)
+  NotifyTestRoute:
+    Type: AWS::ApiGatewayV2::Route
+    DependsOn: Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: "POST /api/payinadmin/v1/admin-notify-test"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${Integration}"
+
+  # plan section 4.5
+  ExtraRoutesPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: LiveAlias
+    Properties:
+      FunctionName: !Sub "${Function.Arn}:live"
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+Outputs:
+  HttpApiUrl:
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  Issuer:
+    Value: !Ref JwtIssuer
+  FunctionName:
+    Value: !Ref Function
