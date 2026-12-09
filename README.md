@@ -50,16 +50,16 @@
 | 项 | 值 |
 |---|---|
 | 账号 / 区域 | 255491288557（profile `aws-3`）/ ap-east-1 |
-| A 签发 stack / API | `scp-jwt-issuer-sandbox` / https://aqdopohkr3.execute-api.ap-east-1.amazonaws.com |
-| B 鉴权 stack / API | `scp-jwt-sandbox` / https://x3vmuf9o14.execute-api.ap-east-1.amazonaws.com |
-| C 演示 stack / API | `scp-jwt-demo-sandbox` / https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com |
+| A 签发 stack / API | `scp-jwt-issuer-sandbox` / https://caqqmyxk8e.execute-api.ap-east-1.amazonaws.com |
+| B 鉴权 stack / API | `scp-jwt-sandbox` / https://s33hoethvk.execute-api.ap-east-1.amazonaws.com |
+| C 演示 stack / API | `scp-jwt-demo-sandbox` / https://4svtd76e95.execute-api.ap-east-1.amazonaws.com |
 | 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html**（需先跑 `scripts/local-domain/05-local-domain.sh`） |
 | 页面使用的 A/B | `https://sbox-a.sandbox.local` / `https://sbox-b.sandbox.local`（由 `PUBLIC_*` 参数写入 `config.js`） |
-| Issuer / Audience / scope | `https://aqdopohkr3.../oidc` / `scp-admin` / `scp/payinadmin` |
-| KMS 密钥 | issuer 模板资源 `SigningKey`，KeyId `cf02881d-2a55-4aa3-a849-a87c7de9b7ce`，RSA_2048 SIGN_VERIFY；无外部 alias 依赖 |
+| Issuer / Audience / scope | `https://caqqmyxk8e.../oidc` / `scp-admin` / `scp/payinadmin` |
+| KMS 密钥 | issuer 模板资源 `SigningKey`，KeyId `263d3de0-e2f7-40b5-a835-a00d95b2fdc1`，RSA_2048 SIGN_VERIFY；无外部 alias 依赖 |
 | Lambda（4 个） | `scp-sandbox-issuer-function`、`scp-jwt-issuer-sandbox-jwks-generator`、`scp-sandbox-payinadmin-function`、`scp-sandbox-payinadmin-demo-function` |
 
-> A、B 的 API ID 在 2026-12-09 重建过（旧 API 的资源在 CloudFormation 回滚中被删空），C 未变。以 `sandbox.env` 为准。
+> 2026-12-09 已删除三个 stack 和四个 Retain 日志组，并将旧 KMS 排入 7 天删除等待期，再从空 stack 按模板完整重建。当前 A/B/C API 与新 KMS 均以本表和 `sandbox.env` 为准；S3 构件桶不属于 stack，继续复用。
 
 CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slots-patch.com`、`https://www.luckycasinocenter.com`、`https://sbox-c.sandbox.local`（由参数 `DemoOrigin` 注入）。**生产不要用 `*`，用精确自定义域名。**
 
@@ -142,7 +142,7 @@ bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才�
 
 网页操作：点「签发 token 并打开子前端」→ iframe 里「调用受保护接口」看 **200** 和 claims；「不带 token 调用」看 **401**；scope 选 `scp/kycadmin` 重新打开看 **403**；「立即续签」走 postMessage 跨域直连 A；有效期填 90 可观察自动续签。
 
-直接打开 `https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
+直接打开 `https://4svtd76e95.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
 
 Docker Compose 版的启动与访问路径详见 `local/README.md`，主要入口：
 
@@ -197,8 +197,8 @@ sam deploy --config-env demo        # C：演示页
 **最终验收（2026-12-09，模板内 KMS + JWKS Custom Resource + 三 stack + 本机虚拟域名）**
 
 - 三个模板 `cfn-lint` 无错误（保留并忽略既有冗余 `DependsOn` 的 W3005 警告）；AWS Guard Rules Registry 的 KMS/Lambda/IAM 规则均为 `PASS`、0 违规。RSA 非对称密钥不支持自动轮换，仅对 `CMK_BACKING_KEY_ROTATION_ENABLED` 作了带原因的标准 Guard 抑制。
-- A 的既有日志组及 B、C 的既有日志组均通过 CloudFormation `IMPORT` 无损纳管；三个 stack 完整部署和 A/B/C 显式阶段刷新成功。
-- `scripts/03-verify.sh` **39/39 PASS**：§7.3 全部用例 + 新 KMS/JWKS 的 `kid/alg/kty/use` 配对 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
+- A 的既有日志组及 B、C 的既有日志组均通过 CloudFormation `IMPORT` 无损纳管；随后完成全量删除与干净重建：三个 stack、四个 Retain 日志组全部删除，旧 KMS 排入 7 天删除等待期，再从空 stack 按模板创建 A/B/C 和新 KMS，A/B/C 显式阶段刷新成功。新四个日志组实际保留期均为 14 天。
+- 干净重建后 `scripts/03-verify.sh` **39/39 PASS**：§7.3 全部用例 + 新 KMS/JWKS 的 `kid/alg/kty/use` 配对 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
 - 浏览器（Qoder 内置 Chromium，信任本机 CA）打开 `https://sbox-c.sandbox.local/demo/index.html` 实测：
   | 操作 | 页面直接显示 |
   |---|---|
