@@ -1,8 +1,17 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  SCP admin JWT sandbox issuer. Plays the admin-api role from the plan section 2:
-  signs short-lived RS256 JWTs with KMS and serves OIDC discovery plus JWKS.
+  SCP admin JWT sandbox issuer. Creates its KMS signing key and derives JWKS through
+  a custom resource, then signs short-lived RS256 JWTs and serves OIDC discovery.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref:
+      - at: ../README.md
+        has: KMS key lifecycle and JWKS custom-resource design
+        scope: issuer
 
 Globals:
   Function:
@@ -29,18 +38,72 @@ Globals:
       DetailedMetricsEnabled: true
 
 Parameters:
-  KmsKeyId:
-    Type: String
-    Description: KMS RSA_2048 SIGN_VERIFY key id used for signing
-  JwksB64:
-    Type: String
-    Description: base64 of the JWKS document served at /oidc/jwks.json
   DemoOrigin:
     Type: String
     Description: browser origin of the demo site (domain C), allowed by CORS
     Default: https://sbox-c.sandbox.local
 
 Resources:
+  SigningKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      # RSA asymmetric KMS keys do not support automatic rotation.
+      guard:
+        SuppressedRules:
+          - CMK_BACKING_KEY_ROTATION_ENABLED
+      com.aws.cloudformation.Context:
+        why: stack-owned RSA signing pair; retain across stack deletion and replacement
+        must:
+          - private key remains in KMS; JWKS must derive from this key
+        mutable: change-with-constraints
+    Properties:
+      Description: SCP admin JWT sandbox signing key
+      KeySpec: RSA_2048
+      KeyUsage: SIGN_VERIFY
+      Enabled: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableAccountPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: "*"
+
+  JwksGeneratorFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-jwks-generator"
+      RetentionInDays: 14
+
+  JwksGeneratorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: derive public JWKS during deployment without scripts or external dependencies
+        must:
+          - read only the public key; always acknowledge CloudFormation responses
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-jwks-generator"
+      Handler: jwks_generator.handler
+      CodeUri: ./
+      Policies:
+        - Statement:
+            Effect: Allow
+            Action: [kms:GetPublicKey]
+            Resource: !GetAtt SigningKey.Arn
+
+  JwksDocument:
+    Type: AWS::CloudFormation::CustomResource
+    Properties:
+      ServiceToken: !GetAtt JwksGeneratorFunction.Arn
+      KeyId: !Ref SigningKey
+
   IssuerApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -57,6 +120,8 @@ Resources:
 
   IssuerFunctionLogGroup:
     Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       LogGroupName: /aws/lambda/scp-sandbox-issuer-function
       RetentionInDays: 14
@@ -69,13 +134,13 @@ Resources:
       CodeUri: ./
       Environment:
         Variables:
-          JWKS_B64: !Ref JwksB64
-          KMS_KEY_ID: !Ref KmsKeyId
+          JWKS_B64: !GetAtt JwksDocument.JwksB64
+          KMS_KEY_ID: !Ref SigningKey
       Policies:
         - Statement:
             Effect: Allow
             Action: [kms:Sign]
-            Resource: !Sub "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/${KmsKeyId}"
+            Resource: !GetAtt SigningKey.Arn
 
   IssuerRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -111,9 +176,15 @@ Resources:
       SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${IssuerApi}/*"
 
 Outputs:
+  SigningKeyId:
+    Description: KMS key used for JWT signatures and JWKS kid
+    Value: !Ref SigningKey
   IssuerApiUrl:
+    Description: Base URL of the issuer HTTP API
     Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com"
   Issuer:
+    Description: OIDC issuer consumed by the protected stack
     Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com/oidc"
   TokenEndpoint:
+    Description: Endpoint that mints sandbox JWTs
     Value: !Sub "https://${IssuerApi}.execute-api.${AWS::Region}.amazonaws.com/token"

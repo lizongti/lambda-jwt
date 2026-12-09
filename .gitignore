@@ -7,12 +7,15 @@ sandbox.env
 # verification runtime files
 verify-report.txt
 sandbox-body.json
+__pycache__/
+*.py[cod]
 
 # locally generated demo config (the online handler renders it dynamically)
 demo/config.js
 
-# JWKS is produced by 01-setup-key.sh
+# local public-key inspection artifacts
 jwks.json
+public.der
 
 # local-domain: private keys, certificates, generated mapping, binary, logs
 scripts/local-domain/ca.*

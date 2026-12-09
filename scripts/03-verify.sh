@@ -84,6 +84,15 @@ print('   discovery issuer =', d.get('issuer'))
 assert d.get('issuer')=='$ISSUER'
 " && echo "k2. discovery issuer matches            PASS" | tee -a verify-report.txt || { echo "k2. discovery issuer FAIL" | tee -a verify-report.txt; FAIL=$((FAIL+1)); }
 check "l. jwks.json" 200 "$(code "$ISSUER/jwks.json")"
+JWKS_DESCRIPTOR=$(python -c "
+import json
+d=json.load(open('sandbox-body.json', encoding='utf-8'))
+assert len(d.get('keys', [])) == 1
+k=d['keys'][0]
+assert k.get('n') and k.get('e')
+print(k.get('kid'), k.get('alg'), k.get('kty'), k.get('use'))
+")
+check "l2. JWKS matches template-created KMS key" "$KEY_ID RS256 RSA sig" "$JWKS_DESCRIPTOR"
 
 echo "--- cross-origin actual responses (Origin = domain C) ---"
 check "m. B 200 actual response ACAO" "$ORIGIN" "$(acao -X POST "$API$PATH_POST" -H "Origin: $ORIGIN" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}')"

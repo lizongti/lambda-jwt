@@ -16,8 +16,18 @@ for STACK in scp-jwt-demo-sandbox scp-jwt-sandbox scp-jwt-issuer-sandbox; do
   aws cloudformation wait stack-delete-complete --profile "$PROFILE" --region "$REGION" --stack-name "$STACK"
 done
 
+for LOG_GROUP in \
+  /aws/lambda/scp-sandbox-payinadmin-demo-function \
+  /aws/lambda/scp-sandbox-payinadmin-function \
+  /aws/lambda/scp-sandbox-issuer-function \
+  /aws/lambda/scp-jwt-issuer-sandbox-jwks-generator; do
+  echo "Deleting retained log group $LOG_GROUP ..."
+  aws logs delete-log-group --profile "$PROFILE" --region "$REGION" \
+    --log-group-name "$LOG_GROUP"
+done
+
 echo "Scheduling KMS key $KEY_ID for deletion in 7 days ..."
 aws kms schedule-key-deletion --profile "$PROFILE" --region "$REGION" \
   --key-id "$KEY_ID" --pending-window-in-days 7
 
-echo "Done. Local files kept for reference: sandbox.env jwks.json scripts/local-domain/"
+echo "Done. Local files kept for reference: sandbox.env scripts/local-domain/"

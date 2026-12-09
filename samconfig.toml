@@ -15,8 +15,6 @@ stack_name = "scp-jwt-issuer-sandbox"
 template_file = "issuer/template.yaml"
 s3_prefix = "scp-jwt-issuer-sandbox"
 parameter_overrides = [
-  'KmsKeyId="<your-kms-rsa-2048-key-id>"',
-  'JwksB64="<base64-of-jwks.json>"',
   'DemoOrigin="https://sbox-c.sandbox.local"'
 ]
 

@@ -4,6 +4,15 @@ Description: >
   SCP admin JWT authorizer sandbox (payinadmin replica).
   Verifies the gateway-side design of the SCP admin JWT authorizer plan, section 4.
 
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref:
+      - at: ../RESOURCES.md
+        has: Lambda log-group ownership and retention
+        scope: protected
+
 Globals:
   Function:
     Runtime: python3.12
@@ -57,6 +66,8 @@ Resources:
 
   FunctionLogGroup:
     Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       LogGroupName: !Sub "/aws/lambda/scp-sandbox-${Component}-function"
       RetentionInDays: 14

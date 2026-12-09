@@ -8,7 +8,6 @@ export MSYS2_ARG_CONV_EXCL='*'
 source sandbox.env
 
 DEMO_ORIGIN=${DEMO_ORIGIN:-https://sbox-c.sandbox.local}
-JWKS_B64=$(base64 -w0 jwks.json)
 BUCKET=scp-jwt-sandbox-artifacts-255491288557
 
 if ! aws s3api head-bucket --profile "$PROFILE" --region "$REGION" --bucket "$BUCKET" >/dev/null 2>&1; then
@@ -26,8 +25,11 @@ echo "Step 1/3: deploy issuer stack scp-jwt-issuer-sandbox (domain A) ..."
 aws cloudformation deploy --profile "$PROFILE" --region "$REGION" \
   --stack-name scp-jwt-issuer-sandbox --template-file issuer.packaged.yaml \
   --capabilities CAPABILITY_IAM \
-  --parameter-overrides "KmsKeyId=$KEY_ID" "JwksB64=$JWKS_B64" "DemoOrigin=$DEMO_ORIGIN"
+  --parameter-overrides "DemoOrigin=$DEMO_ORIGIN"
 
+KEY_ID=$(aws cloudformation describe-stacks --profile "$PROFILE" --region "$REGION" \
+  --stack-name scp-jwt-issuer-sandbox \
+  --query "Stacks[0].Outputs[?OutputKey=='SigningKeyId'].OutputValue" --output text)
 ISSUER=$(aws cloudformation describe-stacks --profile "$PROFILE" --region "$REGION" \
   --stack-name scp-jwt-issuer-sandbox \
   --query "Stacks[0].Outputs[?OutputKey=='Issuer'].OutputValue" --output text)
@@ -78,9 +80,10 @@ DEMO_API_URL=$(aws cloudformation describe-stacks --profile "$PROFILE" --region 
   --stack-name scp-jwt-demo-sandbox \
   --query "Stacks[0].Outputs[?OutputKey=='DemoApiUrl'].OutputValue" --output text)
 
-grep -v -E '^(API_URL|PROTECTED_API_URL|DEMO_API_URL|DEMO_ORIGIN|ISSUER|ISSUER_API_URL|PUBLIC_ISSUER_URL|PUBLIC_PROTECTED_URL|BUCKET)=' sandbox.env > sandbox.env.tmp || true
+grep -v -E '^(KEY_ID|API_URL|PROTECTED_API_URL|DEMO_API_URL|DEMO_ORIGIN|ISSUER|ISSUER_API_URL|PUBLIC_ISSUER_URL|PUBLIC_PROTECTED_URL|BUCKET)=' sandbox.env > sandbox.env.tmp || true
 mv sandbox.env.tmp sandbox.env
 {
+  echo "KEY_ID=$KEY_ID"
   echo "ISSUER_API_URL=$ISSUER_API_URL"
   echo "ISSUER=$ISSUER"
   echo "PROTECTED_API_URL=$PROTECTED_API_URL"

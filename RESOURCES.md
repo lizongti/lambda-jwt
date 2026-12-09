@@ -6,9 +6,10 @@
 
 | 资源 | 所属服务 | 定义位置 | 是否在 template | 作用 |
 |---|---|---|---|---|
-| RSA_2048 签名密钥 + `alias/scp-admin-jwt-sandbox` | **AWS KMS** | `scripts/01-setup-key.sh`（CLI 创建） | 否（模板用参数 `KmsKeyId` 引用） | 签发 RS256 JWT 的私钥（私钥不出 KMS） |
+| RSA_2048 签名密钥 | **AWS KMS** | `issuer/template.yaml` 的 `SigningKey` | 是（Retain） | 签发 RS256 JWT 的私钥（私钥不出 KMS） |
 | 构件桶 `scp-jwt-sandbox-artifacts-<account>` | **Amazon S3** | `scripts/02-deploy.sh`（CLI 创建） | 否 | `cloudformation package` 上传 Lambda 代码包 |
-| 3 个 Lambda 函数（issuer / payinadmin / demo） | **AWS Lambda** | 三个 template 的 `AWS::Serverless::Function` | 是 | 业务逻辑：签发、回显 claims、托管页面 |
+| 4 个 Lambda 函数（issuer / JWKS 生成器 / payinadmin / demo） | **AWS Lambda** | 三个 template 的 `AWS::Serverless::Function` | 是 | 签发、部署时生成 JWKS、回显 claims、托管页面 |
+| 1 个 JWKS Custom Resource | **AWS CloudFormation** | `issuer/template.yaml` 的 `JwksDocument` | 是 | 部署时触发公钥导出和 JWKS 生成 |
 | 1 个 `Version` + 3 个 `Alias`（live/prev/next） | **AWS Lambda** | `protected/template.yaml` | 是 | 复刻 payinadmin 的多别名发布形态 |
 | 8 个 `Lambda::Permission` | **AWS Lambda** | 三个 template | 是 | 授权 API Gateway 调用对应函数/别名 |
 | 3 个 HTTP API + CORS | **Amazon API Gateway (v2)** | 三个 template 的 `AWS::Serverless::HttpApi` | 是 | 对外 HTTPS 入口（A/B/C 三个域名） |
@@ -16,7 +17,7 @@
 | 7 个 `Integration` | **Amazon API Gateway (v2)** | 三个 template | 是 | 把路由转发到 Lambda（AWS_PROXY） |
 | 1 个 `JwtAuthorizer` | **Amazon API Gateway (v2)** | `protected/template.yaml` | 是 | 网关侧 JWT 校验（issuer/audience/scope） |
 | 3 个 `$default` Stage（auto-deploy） | **Amazon API Gateway (v2)** | SAM 隐式创建 | 隐式 | API 的部署阶段 |
-| 3 个 Lambda 执行角色（含 issuer 的 `kms:Sign`） | **AWS IAM** | SAM 隐式创建 + issuer 内联策略 | 隐式 | 函数运行身份与最小权限 |
+| 4 个 Lambda 执行角色（issuer `kms:Sign`、生成器 `kms:GetPublicKey`） | **AWS IAM** | SAM 隐式创建 + 函数内联策略 | 隐式 | 函数运行身份与最小权限 |
 | 3 个 CloudFormation stack | **AWS CloudFormation** | 由 `02-deploy.sh` 部署三个模板产生 | —（编排层） | 以栈为单位编排/治理上述模板内资源 |
 | 自签根 CA + SAN 证书 | 非 AWS（本机 openssl） | `scripts/local-domain/05-local-domain.sh` | 否 | 本机虚拟域名的 HTTPS 绿锁 |
 | `hosts` 三条 `127.0.0.1 sbox-*.sandbox.local` | 非 AWS（本机） | `update-hosts.ps1`（提权写入） | 否 | 把虚拟域名解析到本机反代 |
@@ -26,20 +27,22 @@
 
 ### 1. AWS KMS（密钥管理服务）
 - **是什么**：托管密钥，私钥永远不出 KMS，只能调 `Sign`/`GetPublicKey` 等 API 使用。
-- **本项目资源**：1 个 `RSA_2048 / SIGN_VERIFY` 密钥 + 别名 `alias/scp-admin-jwt-sandbox`。
-- **来源**：**不在 template**，由 `scripts/01-setup-key.sh` 用 `aws kms create-key` + `create-alias` 一次性创建，KeyId 写进 `sandbox.env`。
-- **与模板的关系**：issuer 栈通过参数 `KmsKeyId` 拿到它——既写进函数环境变量 `KMS_KEY_ID`，又拼进 IAM 策略的 ARN 授予 `kms:Sign`。销毁由 `99-teardown.sh` 排入 7 天删除等待期。
+- **本项目资源**：1 个 `RSA_2048 / SIGN_VERIFY` 密钥，由 issuer stack 创建并管理。
+- **来源**：`issuer/template.yaml` 的 `SigningKey`；`!Ref SigningKey` 同时提供给 issuer、JWKS Custom Resource 和 stack Output。
+- **与模板的关系**：issuer 获得该密钥的 `kms:Sign`，JWKS 生成器获得 `kms:GetPublicKey`。`02-deploy.sh` 从 `SigningKeyId` Output 把 Key ID 写入 `sandbox.env` 供测试与清理使用。
+- **生命周期**：`DeletionPolicy` 和 `UpdateReplacePolicy` 都是 `Retain`，删 stack 时保留；`99-teardown.sh` 再显式排入 7 天删除等待期。四个 Lambda 日志组同样带 `Retain`，由该脚本显式删除，以便同名模板干净重建。
 
 ### 2. Amazon S3（对象存储）
 - **是什么**：对象存储，这里仅当"代码包中转站"。
 - **本项目资源**：1 个构件桶 `scp-jwt-sandbox-artifacts-<account>`。
 - **来源**：**不在 template**，`02-deploy.sh` 用 `aws s3api create-bucket` 创建（幂等，存在则跳过）。
-- **与模板的关系**：`cloudformation package --s3-bucket` 把三个函数代码上传到该桶，并生成 `*.packaged.yaml`（CodeUri 被改写为 S3 地址）供部署。
+- **与模板的关系**：`cloudformation package --s3-bucket` 把三个目录的函数代码上传到该桶，并生成 `*.packaged.yaml`（CodeUri 被改写为 S3 地址）供部署。
 
 ### 3. AWS Lambda（无服务器计算）
 - **是什么**：按需运行的函数计算。
 - **本项目资源**（全部在 template）：
-  - 3 个函数：`scp-sandbox-issuer-function`（A 签发）、`scp-sandbox-payinadmin-function`（B 回显）、`scp-sandbox-payinadmin-demo-function`（C 页面）。
+  - 4 个函数：`scp-sandbox-issuer-function`（A 签发）、`scp-jwt-issuer-sandbox-jwks-generator`（部署辅助）、`scp-sandbox-payinadmin-function`（B 回显）、`scp-sandbox-payinadmin-demo-function`（C 页面）。
+  - JWKS 生成器由 `JwksDocument` Custom Resource 同步触发，调用 `kms:GetPublicKey` 后用 Python 标准库解析 DER，返回 base64 JWKS；Delete 事件只确认成功，不删除 KMS。
   - 1 个 `Version` + 3 个 `Alias`（`live`/`prev`/`next`），仅在 B，复刻 payinadmin 的别名发布。
   - 8 个 `AWS::Lambda::Permission`：允许 `apigateway.amazonaws.com` 调用对应函数/别名（含别名 ARN 的 SourceArn 限制）。
 - **注意**：三个模板 `CodeUri: ./` 均指向各自目录，函数代码自包含，可独立打包部署。
@@ -56,13 +59,13 @@
 
 ### 5. AWS IAM（身份与访问管理）
 - **是什么**：定义"谁能对什么资源做什么"。
-- **本项目资源**：3 个 Lambda **执行角色**——模板里没显式写 `Role:`，由 SAM 为每个 `Serverless::Function` 自动创建；issuer 的角色额外内联了一条 `kms:Sign` 策略（Resource 限定为该 KMS 密钥 ARN）。
+- **本项目资源**：4 个 Lambda **执行角色**——模板里没显式写 `Role:`，由 SAM 为每个 `Serverless::Function` 自动创建；issuer 的角色内联 `kms:Sign`，JWKS 生成器的角色内联 `kms:GetPublicKey`，Resource 均限定为同一 KMS 密钥 ARN。
 - **另注意**：`Lambda::Permission` 是**资源策略**（挂在函数上授权 API GW），与 IAM 角色策略是两套机制，但都属访问控制。
 
 ### 6. AWS CloudFormation（+ SAM）
 - **是什么**：基础设施即代码的编排层；SAM（`AWS::Serverless-2016-10-31` transform）是其语法糖，把 `Serverless::Function/HttpApi` 展开成底层资源。
 - **本项目资源**：3 个 stack——`scp-jwt-issuer-sandbox`（A）、`scp-jwt-sandbox`（B）、`scp-jwt-demo-sandbox`（C）。
-- **边界**：KMS 密钥与 S3 构件桶**不属于任何 stack**（脚本 CLI 创建），所以 `99-teardown.sh` 删 stack 不会动它们——KMS 需单独 `schedule-key-deletion`，S3 桶需自行清空删除。
+- **边界**：KMS 密钥属于 issuer stack 但带 `Retain`，删 stack 后仍会保留，需由 `99-teardown.sh` 显式 `schedule-key-deletion`；S3 构件桶不属于任何 stack，需自行清空删除。
 
 ## 三、非 AWS 的本机资源
 
@@ -88,15 +91,15 @@
                         │   │  Integ  │    │  Integ  │    │  Integ  │ │
                         │   │         │    │  JWTAuth│    │         │ │
                         │   │ Lambda ─┘    │ Lambda ─┘    │ Lambda  │ │
-                        │   │  (IAM 角色)  │  Ver+Alias   │ (IAM)   │ │
-                        │   │              │  (IAM 角色)  │         │ │
+                        │   │ +JWKS Lambda │  Ver+Alias   │ (IAM)   │ │
+                        │   │ +CustomRes   │  (IAM 角色)  │         │ │
                         │   └──────┬───────┴──────────────┴─────────┘ │
-                        │          │ kms:Sign                          │
+                        │          │ kms:Sign / GetPublicKey           │
                         │   ┌──────▼───────┐      ┌─────────────────┐  │
    脚本创建（不在 stack）  │   │ KMS 签名密钥  │      │ S3 构件桶        │  │
-   01-setup-key.sh       │   │ + alias      │      │ (package 上传)  │  │
-   02-deploy.sh          │   └──────────────┘      └─────────────────┘  │
+   02-deploy.sh          │   │ (A stack)    │      │ (package 上传)  │  │
+                         │   └──────────────┘      └─────────────────┘  │
                         └─────────────────────────────────────────────┘
 ```
 
-**一句话**：三个 Lambda 应用的"计算 + 网关 + 权限"全部在各 stack 的 template 内（Lambda / API Gateway / IAM，由 CloudFormation 编排）；**KMS 密钥**和 **S3 构件桶**是模板之外由脚本准备的前置资源，模板仅以参数引用；本机虚拟域名三件套与 AWS 无关。
+**一句话**：KMS 密钥、JWKS 生成器以及三个 Lambda 应用的"计算 + 网关 + 权限"全部由模板创建；只有 **S3 构件桶**仍由部署脚本准备，本机虚拟域名三件套与 AWS 无关。
