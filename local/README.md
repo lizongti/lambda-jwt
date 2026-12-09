@@ -12,22 +12,35 @@
   - `DEMO_API_URL`
 - Docker Desktop 已启动。
 
-## 使用
+## 启动办法
 
 ```bash
 cd local
 
-# 1. 构建并启动代理（首次自动生成 CA + SAN 证书到 ./certs/）
+# 1. 构建并启动代理容器（首次自动生成 CA + SAN 证书到 ./certs/）
 docker compose up -d --build
 
-# 2. 安装 CA 并写入 hosts（PowerShell，会弹 UAC）
+# 2. 安装 CA 并写入 hosts（PowerShell，会弹一次 UAC，请允许）
 powershell -NoProfile -ExecutionPolicy Bypass -File setup-host.ps1
 
-# 3. 浏览器打开
-#    https://sbox-c.sandbox.local/demo/index.html
+# 3. 查看运行状态与日志
+docker compose ps
+docker compose logs -f proxy
 ```
 
-## 清理
+## 访问 Web 路径
+
+| 用途 | URL |
+|---|---|
+| **主演示入口（推荐）** | https://sbox-c.sandbox.local/demo/index.html |
+| 子前端模拟页 | https://sbox-c.sandbox.local/demo/app.html |
+| A 签发方 OIDC discovery | https://sbox-a.sandbox.local/oidc/.well-known/openid-configuration |
+| A 签发方 JWKS | https://sbox-a.sandbox.local/oidc/jwks.json |
+| B 免鉴权回调测试 | https://sbox-b.sandbox.local/api/payinadmin/v1/admin-notify-test |
+
+浏览器操作：打开主入口 → 点「签发 token 并打开子前端」→ 在 iframe 里点「调用受保护接口（带 token）」应看到 **HTTP 200 + claims**。
+
+## 停止 / 清理
 
 ```bash
 cd local

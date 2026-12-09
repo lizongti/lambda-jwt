@@ -142,6 +142,15 @@ bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才�
 
 直接打开 `https://r29cimzx6d.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
 
+Docker Compose 版的启动与访问路径详见 `local/README.md`，主要入口：
+
+| 用途 | URL |
+|---|---|
+| 主演示入口 | https://sbox-c.sandbox.local/demo/index.html |
+| 子前端模拟页 | https://sbox-c.sandbox.local/demo/app.html |
+| A 签发方 discovery | https://sbox-a.sandbox.local/oidc/.well-known/openid-configuration |
+| B 免鉴权回调 | https://sbox-b.sandbox.local/api/payinadmin/v1/admin-notify-test |
+
 命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert scripts/local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
 
 ## SAM 配置说明
