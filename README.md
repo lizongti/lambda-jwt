@@ -63,6 +63,35 @@
 
 CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slots-patch.com`、`https://www.luckycasinocenter.com`、`https://sbox-c.sandbox.local`（由参数 `DemoOrigin` 注入）。**生产不要用 `*`，用精确自定义域名。**
 
+## 签发 / 验签：KMS_KEY_ID × JWKS_B64 如何配合
+
+issuer 模板把两个参数注入为环境变量，分别对应一把 RSA 密钥对的"两半"——一个管**签名**（私钥，只给 ID），一个管**验签**（公钥，公开文档）。
+
+| 参数 → 环境变量 | 本质 | 用途 | 代码位置 | 端点 |
+|---|---|---|---|---|
+| `KmsKeyId` → `KMS_KEY_ID` | KMS 里 RSA_2048 **私钥的 KeyId**（引用，非密钥本体） | **签发 token 时签名**，同时写进 JWT 头 `kid` | `issuer/index.py` 的 `kms.sign(KeyId=...)` | `POST /token` |
+| `JwksB64` → `JWKS_B64` | base64 的 **JWKS 公钥文档**（含 n/e/kid，纯公钥） | **对外发布公钥供验签** | `issuer/index.py` 的 `/oidc/jwks.json` 原样返回 | `GET /oidc/jwks.json` |
+
+配合流程：
+
+```
+部署准备   01-setup-key.sh：create-key → KEY_ID（私钥留 KMS）
+           get-public-key → make_jwks.py 生成 jwks.json（kid=KEY_ID）
+           02-deploy.sh 把 KEY_ID 与 base64(jwks.json) 一并注入 issuer
+① 签发     C → A   POST /token
+           A → KMS  kms.sign(KeyId=KMS_KEY_ID)（私钥不出 KMS）
+           A → C   JWT（header.kid = KEY_ID）
+② 验签     B Authorizer → A  GET /oidc/jwks.json（先拉 discovery 拿 jwks_uri）
+           A → B   JWKS 公钥（kid=KEY_ID）
+           C → B   POST 带 Bearer JWT → 按 kid 匹配公钥验签 + 校验 iss/aud/scope → 200/401/403
+```
+
+三个要点：
+
+1. **必须同源**：两个参数须来自同一把 KMS 密钥；换 `KEY_ID` 就要重新导出公钥、重做 JWKS，否则签出的 token 验不过。
+2. **`kid` 是粘合剂**：`KMS_KEY_ID` 既当签名 `KeyId` 又当 JWT 头 `kid`，JWKS 文档里的 `kid` 也是它，验签方靠 `kid` 把签名与公钥对上号。
+3. **安全边界不同**：`KMS_KEY_ID` 是私钥引用（需 `kms:Sign` 权限，但非密钥本体）；`JWKS_B64` 是公开公钥，可经 `/oidc/jwks.json` 暴露——这正是 OIDC 的"私钥签发、公钥公开验签"。
+
 ## 文件
 
 | 文件 | 作用 |
