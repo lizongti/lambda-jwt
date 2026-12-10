@@ -9,7 +9,11 @@ source sandbox.env
 
 DEMO_ORIGIN=${DEMO_ORIGIN:-https://sbox-c.sandbox.local}
 BUCKET=${BUCKET:-scp-jwt-sandbox-artifacts-255491288557}
+SSM_PREFIX=${SSM_PREFIX:-/scp-admin-jwt-sandbox}
 SAM_CLI=${SAM_CLI:-sam}
+
+scripts/01-setup-key.sh --check
+scripts/build-go.sh
 
 if ! aws s3api head-bucket --profile "$PROFILE" --region "$REGION" --bucket "$BUCKET" >/dev/null 2>&1; then
   echo "Creating artifact bucket $BUCKET ..."
@@ -20,11 +24,8 @@ fi
 echo "Step 1/3: sam deploy issuer stack scp-jwt-issuer-sandbox (domain A) ..."
 $SAM_CLI deploy --config-env issuer --profile "$PROFILE" --region "$REGION" \
   --capabilities CAPABILITY_IAM --no-confirm-changeset --no-fail-on-empty-changeset --s3-bucket "$BUCKET" \
-  --parameter-overrides "DemoOrigin=$DEMO_ORIGIN"
+  --parameter-overrides "DemoOrigin=$DEMO_ORIGIN" "SsmPrefix=$SSM_PREFIX"
 
-KEY_ID=$(aws cloudformation describe-stacks --profile "$PROFILE" --region "$REGION" \
-  --stack-name scp-jwt-issuer-sandbox \
-  --query "Stacks[0].Outputs[?OutputKey=='SigningKeyId'].OutputValue" --output text)
 ISSUER=$(aws cloudformation describe-stacks --profile "$PROFILE" --region "$REGION" \
   --stack-name scp-jwt-issuer-sandbox \
   --query "Stacks[0].Outputs[?OutputKey=='Issuer'].OutputValue" --output text)
@@ -63,10 +64,10 @@ DEMO_API_URL=$(aws cloudformation describe-stacks --profile "$PROFILE" --region 
   --stack-name scp-jwt-demo-sandbox \
   --query "Stacks[0].Outputs[?OutputKey=='DemoApiUrl'].OutputValue" --output text)
 
-grep -v -E '^(KEY_ID|API_URL|PROTECTED_API_URL|DEMO_API_URL|DEMO_ORIGIN|ISSUER|ISSUER_API_URL|PUBLIC_ISSUER_URL|PUBLIC_PROTECTED_URL|BUCKET)=' sandbox.env > sandbox.env.tmp || true
+grep -v -E '^(SSM_PREFIX|KEY_ID|API_URL|PROTECTED_API_URL|DEMO_API_URL|DEMO_ORIGIN|ISSUER|ISSUER_API_URL|PUBLIC_ISSUER_URL|PUBLIC_PROTECTED_URL|BUCKET)=' sandbox.env > sandbox.env.tmp || true
 mv sandbox.env.tmp sandbox.env
 {
-  echo "KEY_ID=$KEY_ID"
+  echo "SSM_PREFIX=$SSM_PREFIX"
   echo "ISSUER_API_URL=$ISSUER_API_URL"
   echo "ISSUER=$ISSUER"
   echo "PROTECTED_API_URL=$PROTECTED_API_URL"

@@ -33,16 +33,14 @@ fi
 openssl x509 -in site.crt -noout -subject -ext subjectAltName
 
 echo "=== 2/6 upstream mapping ==="
-python -c "
-import json, os
-m = {
-  'sbox-a.sandbox.local': os.environ['ISSUER_API_URL'],
-  'sbox-b.sandbox.local': os.environ['PROTECTED_API_URL'],
-  'sbox-c.sandbox.local': os.environ['DEMO_API_URL'],
+cat > upstreams.json <<EOF
+{
+  "sbox-a.sandbox.local": "$ISSUER_API_URL",
+  "sbox-b.sandbox.local": "$PROTECTED_API_URL",
+  "sbox-c.sandbox.local": "$DEMO_API_URL"
 }
-open('upstreams.json','w').write(json.dumps(m, indent=2))
-print(json.dumps(m, indent=2))
-"
+EOF
+cat upstreams.json
 
 echo "=== 3/6 build proxy ==="
 GOFLAGS=-mod=mod go build -o scp-sandbox-local-proxy.exe proxy.go

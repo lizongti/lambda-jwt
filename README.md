@@ -1,214 +1,177 @@
 # SCP admin JWT 鉴权沙箱（aws-3 / ap-east-1）
 
-按 `../SCP-admin网关JWT鉴权实施方案.md` 搭建的可运行测试场景，验证方案 §2（签发方）、§4（网关鉴权）、§5（前端无感传递）、§7.3（验证用例）。**纯临时工程，不使用 payin 业务代码。**
+按 `../SCP-admin网关JWT鉴权实施方案.md` 搭建的可运行测试场景，验证签发方、API Gateway 原生 JWT Authorizer、前端无感传递和跨域安全回归。**纯临时工程，不使用 payin 业务代码。**
 
-## 形态：四个 Lambda（3 业务 + 1 部署辅助）· 三个 stack · 三个域名
+## 形态：四个 Go Lambda · 三个 stack · 三个域名
 
-与正式环境一致——签发在域名 A、鉴权在域名 B、静态网页在域名 C，浏览器从 C **跨域直连** A 和 B。
+签发在域名 A、鉴权在域名 B、静态网页在域名 C，浏览器从 C 跨域直连 A 和 B。四个业务 Lambda 均使用 Go、`provided.al2023` 和 `linux/arm64`，仓库应用与工具不再包含 Python 实现。
 
+```text
+域名 A  scp-jwt-issuer-sandbox    issuer/main.go + oidc/main.go + issuer/template.yaml
+        issuer：POST /token；读取私钥与 JWKS、验证配对、成功缓存并本地 RS256 签名
+        oidc：GET /oidc/.well-known/openid-configuration、GET /oidc/jwks.json
+              只读取并缓存公钥 JWKS，没有私钥参数环境变量或读取权限
+
+域名 B  scp-jwt-sandbox           protected/main.go + protected/template.yaml
+        HttpApi + JwtAuthorizer + 别名路由 + 公开 OPTIONS + admin-notify-test
+        不做本地验签，只回显 API Gateway 传入的 requestContext.authorizer.jwt.claims
+
+域名 C  scp-jwt-demo-sandbox      demo/main.go + go:embed HTML + demo/template.yaml
+        只托管 index.html / app.html / 动态 config.js，无签发代理路由
 ```
-域名 A  scp-jwt-issuer-sandbox    issuer/template.yaml + issuer/index.py + issuer/jwks_generator.py
-        POST /token、GET /oidc/*            ← 浏览器从 C 跨域签发；部署辅助 Lambda 生成 JWKS
-域名 B  scp-jwt-sandbox           protected/template.yaml + protected/index.py
-        HttpApi + JwtAuthorizer + 5 条鉴权路由 + 公开 OPTIONS + admin-notify-test
-域名 C  scp-jwt-demo-sandbox      demo/template.yaml + demo/*
-        只托管 index.html / app.html / config.js，无任何代理路由
-```
 
-```
-浏览器 https://sbox-c.sandbox.local/demo/index.html   （域名 C，模拟 admin-web）
-   │ ① POST https://sbox-a.sandbox.local/token         跨域直连 A 签发
-   │ ④ iframe fragment 注入 / postMessage 续签
+```text
+浏览器 https://sbox-c.sandbox.local/demo/index.html
+   │ POST https://sbox-a.sandbox.local/token
+   │ iframe fragment 注入 / postMessage 续签
    ▼
-/demo/app.html（模拟 payin 子前端 gui-vue）
-   │ ⑤ Authorization: Bearer <jwt>
-   └─ POST https://sbox-b.sandbox.local/api/payinadmin/v1/...   跨域直连 B
-        ├─ 正确 scope      → 200 + claims
-        ├─ 无 token        → 401（网关返回，页面直接显示）
-        └─ scope 不匹配    → 403（网关返回，页面直接显示）
+/demo/app.html
+   │ Authorization: Bearer <jwt>
+   └─ POST https://sbox-b.sandbox.local/api/payinadmin/v1/...
+        ├─ 正确 scope   → 200 + claims
+        ├─ 无 token     → 401（API Gateway 返回）
+        └─ scope 不匹配 → 403（API Gateway 返回）
 ```
 
-## 为什么需要本机虚拟域名（重要）
-
-两个实测到的平台行为叠加，决定了演示入口必须用一个"真实的自定义域名"：
-
-1. **只改 `CorsConfiguration` 不会触发新的 API deployment**（2026-12-09 用 `MaxAge` 探针证实：改成 601 后预检仍返回 600，`get-deployments` 里 stage 绑定的还是几天前的 deployment）。所以给已有 API 新增 Origin 后，`get-api` 明明显示新配置，运行时却完全按旧快照应答。`scripts/02-deploy.sh` 末尾的 `refresh_stage()` 会对 A/B/C 各做一次"关 auto-deploy → `create-deployment` → 开 auto-deploy"，强制刷新。
-2. 2026-12-08 曾据此误判为"execute-api 域名作为 Origin 拿不到 CORS 头"——当时后加的 Origin 全都没生效，只有初始创建时就在列表里的域名正常，现象与"deployment 未刷新"完全一致。
-
-因此沙箱不依赖 execute-api 域名之间的跨域行为，直接用**本机虚拟域名**复现正式环境的三域名形态：
-
-| 本机设置 | 作用 |
-|---|---|
-| `scripts/local-domain/proxy.go` → `scp-sandbox-local-proxy.exe` | 监听 `127.0.0.1:443`，按 Host 把请求原样转发到线上 A/B/C（只改 Host 头） |
-| 自签根 CA + SAN 证书（`sbox-a/b/c.sandbox.local`） | 浏览器 HTTPS 绿锁；CA 装进**当前用户**受信任根，不需要管理员 |
-| hosts 三行 `127.0.0.1 sbox-*.sandbox.local` | 需要一次 UAC 提权，脚本自动处理 |
-
-转发只是传输层透传：**CORS 判定、预检应答、401/403 全部由线上 API Gateway 真实返回**，不是本机伪造。三个业务 Lambda 始终在线上运行，JWKS 生成 Lambda 仅在 CloudFormation 部署时调用。
-
-## 已部署资源（2026-12-09）
+## 当前部署（2026-12-10）
 
 | 项 | 值 |
 |---|---|
 | 账号 / 区域 | 255491288557（profile `aws-3`）/ ap-east-1 |
-| A 签发 stack / API | `scp-jwt-issuer-sandbox` / https://caqqmyxk8e.execute-api.ap-east-1.amazonaws.com |
-| B 鉴权 stack / API | `scp-jwt-sandbox` / https://s33hoethvk.execute-api.ap-east-1.amazonaws.com |
-| C 演示 stack / API | `scp-jwt-demo-sandbox` / https://4svtd76e95.execute-api.ap-east-1.amazonaws.com |
-| 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html**（需先跑 `scripts/local-domain/05-local-domain.sh`） |
-| 页面使用的 A/B | `https://sbox-a.sandbox.local` / `https://sbox-b.sandbox.local`（由 `PUBLIC_*` 参数写入 `config.js`） |
-| Issuer / Audience / scope | `https://caqqmyxk8e.../oidc` / `scp-admin` / `scp/payinadmin` |
-| KMS 密钥 | issuer 模板资源 `SigningKey`，KeyId `263d3de0-e2f7-40b5-a835-a00d95b2fdc1`，RSA_2048 SIGN_VERIFY；无外部 alias 依赖 |
-| Lambda（4 个） | `scp-sandbox-issuer-function`、`scp-jwt-issuer-sandbox-jwks-generator`、`scp-sandbox-payinadmin-function`、`scp-sandbox-payinadmin-demo-function` |
+| A stack / API | `scp-jwt-issuer-sandbox` / https://caqqmyxk8e.execute-api.ap-east-1.amazonaws.com |
+| B stack / API | `scp-jwt-sandbox` / https://s33hoethvk.execute-api.ap-east-1.amazonaws.com |
+| C stack / API | `scp-jwt-demo-sandbox` / https://4svtd76e95.execute-api.ap-east-1.amazonaws.com |
+| 浏览器入口 | **https://sbox-c.sandbox.local/demo/index.html** |
+| 页面使用的 A/B | `https://sbox-a.sandbox.local` / `https://sbox-b.sandbox.local` |
+| Issuer / Audience / scope | `https://caqqmyxk8e.execute-api.ap-east-1.amazonaws.com/oidc` / `scp-admin` / `scp/payinadmin` |
+| SSM 前缀 | `/scp-admin-jwt-sandbox` |
+| 私钥参数 | `/scp-admin-jwt-sandbox/private-key`，SecureString，PKCS#8 PEM |
+| 公钥参数 | `/scp-admin-jwt-sandbox/jwks`，String，单元素 JWKS JSON |
+| 当前 `kid` | `i3AxCjN2BgCn99hPDe7ARiphMFO0ccV_mfRkzn92mUk` |
+| 业务 Lambda | `scp-sandbox-issuer-function`、`scp-sandbox-oidc-function`、`scp-sandbox-payinadmin-function`、`scp-sandbox-payinadmin-demo-function` |
+| 旧 KMS 遗留 | `263d3de0-e2f7-40b5-a835-a00d95b2fdc1` 已从模板移除，因 Retain 留在栈外；默认不调度删除 |
 
-> 2026-12-09 已删除三个 stack 和四个 Retain 日志组，并将旧 KMS 排入 7 天删除等待期，再从空 stack 按模板完整重建。当前 A/B/C API 与新 KMS 均以本表和 `sandbox.env` 为准；S3 构件桶不属于 stack，继续复用。
+SSM SecureString 使用 SSM 默认 `aws/ssm` 密钥加密。迁移移除的是应用自有 SigningKey、`kms:Sign` 和 JWKS Custom Resource，并不表示 SSM 加密完全不使用 KMS 基础设施。
 
-CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slots-patch.com`、`https://www.luckycasinocenter.com`、`https://sbox-c.sandbox.local`（由参数 `DemoOrigin` 注入）。**生产不要用 `*`，用精确自定义域名。**
+CORS allowlist（A、B 一致）：`http://127.0.0.1:8800`、`https://admin.slots-patch.com`、`https://www.luckycasinocenter.com`、`https://sbox-c.sandbox.local`。生产环境应使用精确 Origin，不使用 `*`。
 
-## 模板内 KMS × JWKS Custom Resource：签发 / 验签如何配合
+## SSM RSA × JWKS：签发与验签
 
-issuer 模板直接创建 `RSA_2048 / SIGN_VERIFY` KMS 密钥，不再要求预先传入 `KmsKeyId` 或 `JwksB64`。`JwksDocument` Custom Resource 调用部署辅助 Lambda，从同一把密钥导出公钥并生成 JWKS。
+部署前的一次性 `cmd/keygen` 生成 RSA 2048 密钥对，私钥使用 PKCS#8 PEM，公钥生成单元素 JWKS。`kid` 是规范化 RSA JWK 的 RFC 7638 风格 SHA-256 thumbprint（Base64URL），因此同一公钥重复计算结果稳定，不再使用 KMS Key UUID。
 
-| 模板资源 → 环境变量 | 本质 | 用途 | 代码位置 | 端点 |
-|---|---|---|---|---|
-| `SigningKey` → `KMS_KEY_ID` | 模板创建的 KMS RSA_2048 **私钥引用**（非密钥本体） | **签发 token 时签名**，同时写进 JWT 头 `kid` | `issuer/index.py` 的 `kms.sign(KeyId=...)` | `POST /token` |
-| `JwksDocument.JwksB64` → `JWKS_B64` | Custom Resource 生成的 base64 **JWKS 公钥文档**（含 n/e/kid） | **对外发布公钥供验签** | `issuer/jwks_generator.py`；`issuer/index.py` 原样返回 | `GET /oidc/jwks.json` |
+| 数据 | 保存位置 | 使用方 | 安全边界 |
+|---|---|---|---|
+| PKCS#8 私钥 PEM | `${SSM_PREFIX}/private-key`，SecureString | keygen、issuer、minttoken、verify | 读取时解密；不写日志、响应、模板参数或普通环境变量 |
+| 单元素 JWKS | `${SSM_PREFIX}/jwks`，String | keygen、issuer、oidc、minttoken、verify | 只含 RSA 公钥字段，可经 HTTPS 发布 |
 
-配合流程：
+```text
+一次性准备   keygen：两个参数均不存在 → 生成并验证配对 → 禁止覆盖地创建
+             两个均存在且匹配       → reused，不写参数
+             半存在/无效/不匹配    → 非零退出，不修改参数
 
+① 签发       C → A  POST /token → issuer Lambda
+             issuer 首次请求 → SSM GetParameter 私钥(WithDecryption=true) + JWKS
+             验证配对 → 写入执行环境内存缓存 → rsa.SignPKCS1v15(SHA-256)
+             后续 token 请求复用成功缓存；失败结果不缓存，可重试
+
+② 公钥发布   A discovery / JWKS → oidc Lambda
+             discovery 不访问 SSM；oidc 首次 JWKS 请求只读取并验证公钥参数
+             后续 JWKS 请求复用独立公钥缓存；oidc 没有私钥环境变量或权限
+
+③ 验签       B Authorizer → A discovery → jwks_uri → JWKS
+             C → B  Bearer JWT
+             B 按 kid 选公钥，校验签名、iss、aud 和路由 scope → 200/401/403
+             B Lambda 只接收网关注入的 claims
 ```
-部署       CloudFormation 创建 SigningKey（私钥留 KMS）
-           → 调用 JwksGeneratorFunction
-           → kms:GetPublicKey → 解析 DER n/e → JWKS_B64（kid=KEY_ID）
-           → 将 KEY_ID 与 JWKS_B64 注入 issuer；KEY_ID 同时写入 stack Output
-① 签发     C → A   POST /token
-           A → KMS  kms.sign(KeyId=KMS_KEY_ID)（私钥不出 KMS）
-           A → C   JWT（header.kid = KEY_ID）
-② 验签     B Authorizer → A  GET /oidc/jwks.json（先拉 discovery 拿 jwks_uri）
-           A → B   JWKS 公钥（kid=KEY_ID）
-           C → B   POST 带 Bearer JWT → 按 kid 匹配公钥验签 + 校验 iss/aud/scope → 200/401/403
-```
 
-四个要点：
-
-1. **天然同源**：`KMS_KEY_ID` 和 `JWKS_B64` 都由同一个 `SigningKey` 资源派生，不存在两个部署参数被错误配对的风险。
-2. **`kid` 是粘合剂**：`SigningKey` 的 Key ID 既当签名 `KeyId` 又当 JWT 头 `kid`，JWKS 文档里的 `kid` 也是它，验签方靠 `kid` 把签名与公钥对上号。
-3. **安全边界不同**：issuer 只有 `kms:Sign`，生成器只有 `kms:GetPublicKey`；`JWKS_B64` 是公开公钥，可经 `/oidc/jwks.json` 暴露。
-4. **保留策略**：密钥和四个日志组都设置 `DeletionPolicy/UpdateReplacePolicy: Retain`，删 stack 不会自动删除；`scripts/99-teardown.sh` 会显式删除四个保留日志组，并使用 stack Output 写入 `sandbox.env` 的 `KEY_ID`，将密钥显式排入 7 天删除等待期。
+密钥模式为**无轮换**：工具没有 `--force`，部署不会重建或覆盖参数，issuer 也没有定时刷新。任何未来人工换钥都需要单独授权，并通过新部署或执行环境回收让进程重新加载。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `issuer/template.yaml` | 域名 A：创建 KMS 密钥、JWKS Custom Resource、issuer Lambda 与 HTTP API |
-| `issuer/index.py` | KMS Sign 签 RS256 JWT（§2.1 claims）+ OIDC discovery/JWKS |
-| `issuer/jwks_generator.py` | CloudFormation 部署时调用 `GetPublicKey`，纯标准库解析 DER 并返回 JWKS_B64 |
-| `protected/template.yaml`、`protected/index.py` | 域名 B：§4 全部网关配置 + payinadmin 复刻 echo（回显 routeKey/rawPath/claims） |
-| `demo/template.yaml` | 域名 C 的独立 stack：HttpApi + DemoFunction，仅 `GET /demo`、`GET /demo/{proxy+}` |
-| `samconfig.toml` | SAM CLI 三 stack 部署配置（`sam deploy --config-env issuer/protected/demo`） |
-| `demo/demo_handler.py` | 返回 index/app.html，按 env 动态生成 `config.js`（`tokenEndpoint`→A，`apiUrl`→B） |
-| `demo/index.html` | 主页面模拟：签发 token、fragment 注入 iframe、postMessage 续签 |
-| `demo/app.html` | 子前端模拟：收 token 清地址栏、带 token 调接口、剩余 <45s 自动续签 |
-| `scripts/02-deploy.sh` | 使用 `sam deploy` 按 A → 等 discovery → B → C 部署，自动打包上传代码，Key ID 与地址写入 `sandbox.env` |
-| `scripts/03-verify.sh` | §7.3 a–g + 伪造/混淆 + JWKS/KMS 配对 + **跨域 200/401/403 响应头断言 + A 的 CORS + C 的页面/config.js** |
-| `scripts/04-web.sh` | 本地 `http://127.0.0.1:8800` 演示（不依赖虚拟域名） |
-| `scripts/mint_token.py` | 命令行签 token（伪造/过期等负向用例） |
-| `scripts/99-teardown.sh` | 按 C → B → A 删 stack，显式删除四个保留日志组，KMS 排入 7 天删除等待期 |
-| `scripts/local-domain/05-local-domain.sh` | 一键配置本机虚拟域名（证书、CA 信任、hosts、启动代理） |
-| `scripts/local-domain/06-remove-local-domain.sh` | 撤掉 hosts、CA、代理进程 |
-| `scripts/local-domain/proxy.go` | 本机 TLS 反向代理源码（Go 标准库，无第三方依赖） |
-| `scripts/local-domain/update-hosts.ps1` | hosts 标记段写入（提权执行） |
-| `local/` | Docker Compose 版本机虚拟域名：证书生成 + 反代容器化，hosts/CA 仍由 PowerShell 脚本处理 |
+| `go.mod` / `go.sum` | 根 Go 模块与 AWS SDK、Lambda、UUID 依赖 |
+| `internal/rsakeys/` | RSA 2048、PKCS#8、thumbprint `kid`、JWKS、配对验证、JWT 签名与验签 |
+| `internal/ssmkeys/` | SSM 命名、读取、创建状态机与最小接口 |
+| `cmd/keygen/` | 一次性创建、复用和 `--check` 校验 |
+| `cmd/minttoken/` | 正负向测试 token：issuer/aud/sub/account/scope/lifetime/expired/no-clock-skew/tamper |
+| `cmd/verify/` | Go HTTP 集成回归与 39 项报告 |
+| `cmd/demoserver/` | `127.0.0.1:8800` 本地 Go 页面服务 |
+| `issuer/main.go` | token、404、SSM 配对验证与私钥并发安全成功缓存 |
+| `oidc/main.go` | discovery、JWKS、404 与独立公钥成功缓存；不接触私钥 |
+| `protected/main.go` | 公开回调及 routeKey/rawPath/requestId/claims echo |
+| `demo/main.go` | `go:embed` 页面、动态 `/demo/config.js` 和 404 |
+| `scripts/01-setup-key.sh` | keygen 入口；`--check` 只检查不写入 |
+| `scripts/build-go.sh` | 构建四个 `CGO_ENABLED=0 linux/arm64 bootstrap` |
+| `scripts/02-deploy.sh` | 密钥检查、Go 构建、SAM A→discovery→B→C、Stage 刷新、写回环境 |
+| `scripts/03-verify.sh` | Go 版 39 项 CLI 验收入口 |
+| `scripts/04-web.sh` | Go 本地 8800 演示入口 |
+| `scripts/99-teardown.sh` | 删除三 stack、当前 SSM 参数和当前/遗留日志组；旧 KMS 不动 |
+| `scripts/local-domain/` | 本机证书、hosts 与 Go TLS 反向代理 |
+| `local/` | Docker Compose 版本机虚拟域名环境 |
 
-运行时产物（可删、可重新生成）：`scripts/local-domain/ca.*`、`site.*`、`san.ext`、`upstreams.json`、`scp-sandbox-local-proxy.exe`、`proxy.log`、`demo/config.js`（本地演示用，线上由 handler 动态返回）、`sandbox-body.json`（verify 临时文件，自动清理）。SAM 部署不再生成 `*.packaged.yaml`；JWKS 也不落盘，由 Custom Resource 在部署时生成。
+运行时产物由 `.gitignore` 排除：四个 `bootstrap`、`verify-report.txt`、`sandbox-body.json`、`demo/config.js`、本机证书/私钥、upstreams、代理二进制和日志、`sandbox.env`。线上 JWKS 和私钥不落盘到仓库。
 
 ## 使用
 
 ```bash
-# 克隆后先准备本地配置（不入库）：cp sandbox.env.example sandbox.env 并填入 PROFILE / REGION
-cd lambda-jwt                         # 仓库根目录（含 issuer/ protected/ demo/ scripts/）
-bash scripts/02-deploy.sh                     # 模板创建 KMS/JWKS，再按 A → B → C 部署
-bash scripts/03-verify.sh                     # CLI 全量用例（含跨域响应头断言）
+cp sandbox.env.example sandbox.env   # 填 PROFILE / REGION；默认 SSM_PREFIX 可直接使用
 
-bash scripts/local-domain/05-local-domain.sh  # 本机虚拟域名（会弹一次 UAC，请允许）
-# 浏览器打开 https://sbox-c.sandbox.local/demo/index.html
+go test ./...
+go vet ./...
 
-# 或者使用 Docker Compose 版：
+bash scripts/01-setup-key.sh          # 仅首次创建；再次运行复用且不覆盖
+bash scripts/01-setup-key.sh --check  # 部署前只读检查
+bash scripts/02-deploy.sh             # Go 构建 + SAM 按 A → B → C 部署
+bash scripts/03-verify.sh             # 39 项线上 CLI 回归
+
+bash scripts/local-domain/05-local-domain.sh  # 本机虚拟域名，会请求一次 UAC
+# 打开 https://sbox-c.sandbox.local/demo/index.html
+
+# 或 Docker Compose 版：
 # cd local && docker compose up -d --build
 # powershell -NoProfile -ExecutionPolicy Bypass -File local/setup-host.ps1
 
-bash scripts/04-web.sh                        # 备选：纯本地 8800 演示
-bash scripts/local-domain/06-remove-local-domain.sh   # 撤掉本机虚拟域名
-bash scripts/99-teardown.sh                   # 清理线上（KMS 7 天后才真正删除）
+bash scripts/04-web.sh                # 备选：Go 本地 127.0.0.1:8800 演示
+bash scripts/local-domain/06-remove-local-domain.sh
+bash scripts/99-teardown.sh           # 不删除旧 KMS，也不删除 S3 构件桶
 ```
 
-网页操作：点「签发 token 并打开子前端」→ iframe 里「调用受保护接口」看 **200** 和 claims；「不带 token 调用」看 **401**；scope 选 `scp/kycadmin` 重新打开看 **403**；「立即续签」走 postMessage 跨域直连 A；有效期填 90 可观察自动续签。
-
-直接打开 `https://4svtd76e95.execute-api.ap-east-1.amazonaws.com/demo/index.html` 也能看到页面，但 `config.js` 指向的是虚拟域名，没跑 `05-local-domain.sh` 的机器解析不了——**请走虚拟域名入口**。
-
-Docker Compose 版的启动与访问路径详见 `local/README.md`，主要入口：
-
-| 用途 | URL |
-|---|---|
-| 主演示入口 | https://sbox-c.sandbox.local/demo/index.html |
-| 子前端模拟页 | https://sbox-c.sandbox.local/demo/app.html |
-| A 签发方 discovery | https://sbox-a.sandbox.local/oidc/.well-known/openid-configuration |
-| B 免鉴权回调 | https://sbox-b.sandbox.local/api/payinadmin/v1/admin-notify-test |
-
-命令行验证虚拟域名时，Windows 版 curl 需要 `curl --ssl-no-revoke --cacert scripts/local-domain/ca.crt`（Schannel 对私有 CA 默认检查吊销；浏览器无此问题）。
-
-## SAM 配置说明
-
-三个 `template.yaml` 已通过 `Globals` 统一了运行时与可观测性配置：
-
-- **运行时**：Python 3.12 + `arm64` 架构，128 MB 内存，30 s 超时，512 MB 临时存储。
-- **日志**：Lambda 显式 `LogGroup` 保留 14 天，`LoggingConfig.LogFormat: JSON` 输出结构化日志。
-- **追踪**：`Tracing: Active` 启用 AWS X-Ray（SAM 自动附加所需 IAM 权限）。
-- **标签**：所有 Lambda / HTTP API 统一打上 `Project`、`Environment`、`ManagedBy` 标签。
-- **指标**：HTTP API 开启 `DetailedMetricsEnabled`。
-
-根目录的 `samconfig.toml` 定义三个部署环境；`scripts/02-deploy.sh` 依次执行：
+命令行直接签 token：
 
 ```bash
-sam deploy --config-env issuer      # A：签发方
-sam deploy --config-env protected   # B：鉴权方
-sam deploy --config-env demo        # C：演示页
+go run ./cmd/minttoken --profile aws-3 --region ap-east-1 \
+  --prefix /scp-admin-jwt-sandbox \
+  --issuer https://caqqmyxk8e.execute-api.ap-east-1.amazonaws.com/oidc \
+  --aud scp-admin --sub sandbox-user-sk --account sandbox_operator \
+  --scope scp/payinadmin --lifetime 900
 ```
 
-脚本显式传入 `CAPABILITY_IAM`、非交互与空 changeset 处理、构件桶和动态参数：B 的 `JwtIssuer` 来自 A 的 stack Output，C 的 A/B 地址来自 `PUBLIC_*` 配置。SAM 自动完成 Lambda 打包与 S3 上传，不再执行 `aws cloudformation package/deploy`，也不生成 `*.packaged.yaml`。
+Windows Git Bash 调用 AWS CLI 读取以 `/` 开头的日志组时，需要 `MSYS2_ARG_CONV_EXCL='*'`；三个 Go 入口脚本已设置。Windows curl 访问私有 CA 域名时使用：
 
-脚本默认调用 PATH 中的 `sam`；没有本机安装时，可用 `SAM_CLI` 环境变量注入容器化 SAM CLI 命令。本次使用 SAM CLI 1.174.1 容器完成部署。Stage 显式刷新仍由 AWS CLI 执行，原因见前述 CORS deployment 快照问题。
+```bash
+curl --ssl-no-revoke --cacert local/certs/ca.crt \
+  https://sbox-c.sandbox.local/demo/index.html
+```
 
-## 实测结论
+## SAM 配置与部署边界
 
-### 2026-12-08（两 stack 同源形态）
+三个模板统一使用 `provided.al2023`、`arm64`、128 MB、30 秒、512 MB 临时存储、JSON 日志、X-Ray 和统一标签。`samconfig.toml` 提供 `issuer`、`protected`、`demo` 三个 config-env；`02-deploy.sh` 显式传入 `CAPABILITY_IAM`、非交互、空 changeset 成功、构件桶及动态参数。
 
-- CLI 28/28 PASS：无 token 401、错误 scope 403、错误 aud/iss 401、篡改 401、过期 401、别名路径无法绕过、claims 原样传递、免鉴权回调 200。
-- 别名前缀的 CORS 预检必须补 `OPTIONS /live|next|prev|latest/{proxy+}` 四条公开路由，否则命中 `ANY /<alias>/{proxy+}` 被拦成 401（§4.3 已回写）。
-- 网关自动应答的预检状态码是 200，不是文档示例假设的 204。
-- iframe 同路径只改 hash 不会重载，重新签发注入须先置 `about:blank`；postMessage 续签不受影响。
+issuer stack 包含 issuer 与 oidc 两个函数：issuer 只获得私钥和 JWKS 两个精确参数 ARN 的 `ssm:GetParameter`；oidc 只获得 JWKS 精确 ARN 的读取权限。两个精确 OIDC Route 将 discovery/JWKS 指向 oidc，token 与其他路径仍指向 issuer。模板没有 SigningKey、JWKS generator、Custom Resource、`KMS_KEY_ID` 或 `JWKS_B64`。SSM 参数和 S3 构件桶均在 stack 外，SAM 不负责其生命周期。
 
-### 2026-12-09（三 stack 跨域形态）
+只修改 `CorsConfiguration` 不一定产生新 API deployment，因此脚本保留“关 auto-deploy → `create-deployment` → 开 auto-deploy”的显式刷新。issuer 也保留 `ANY /{proxy+}`，避免只有 `$default` 路由时无法创建 deployment。
 
-- **`CorsConfiguration` 变更不触发新 deployment**（见上节），这是本次最重要的发现，正式环境给 16 个 admin API 配 CORS 时必须带强制部署步骤。
-- API 只有 `$default` 一条路由时 `create-deployment` 报 `no valid routes`，所以 issuer 模板额外保留了 `ANY /{proxy+}` 显式路由；`$default` 路由本身不能直接改 `RouteKey`。
-- 路由 `UPDATE_FAILED` 回滚可能把 integration/route 删空而 stack 仍记录 `CREATE_COMPLETE`（A、B 各遇到一次），此时普通 deploy 不会重建。本次用临时模板移除失效的 Route/Integration/Authorizer stack 记录，再立即按正式模板重建，保留了 API ID、Lambda、日志和 KMS；临时模板未留在仓库。
-- HTTP API 不支持 Gateway Responses 自定义错误响应头，无法给 authorizer 的 401/403 补头；Lambda 自行返回 CORS 头覆盖不了网关直返的错误，不能作为主方案。Origin 匹配成功时，网关直接返回的 401/403 也会带 CORS 头。
-- 操作教训：排查 CORS 时用 `aws apigatewayv2 update-api` 手工改配置会让 stack 与实际 API drift。**生产环境所有配置变更走模板**；`update-stage`/`create-deployment` 只是部署动作，安全。
-- 部署顺序：B 的 Authorizer 创建时网关会拉 A 的 discovery，因此 A 必须先部署且 discovery 可访问；C 依赖 A/B 的地址，`scripts/02-deploy.sh` 已按 A → B → C 编排。
-- 同名函数约束：`scp-sandbox-payinadmin-demo-function` 从 B stack 移到 C stack，必须先完成 B 的更新（删除该函数）再部署 C，`scripts/02-deploy.sh` 串行执行天然满足。
+## 本次迁移验收（2026-12-10）
 
-**最终验收（2026-12-09，SAM CLI + 模板内 KMS + JWKS Custom Resource + 三 stack + 本机虚拟域名）**
+- `go test ./...` 与 `go vet ./...` 通过；测试覆盖 RSA/JWKS、稳定 `kid`、签名与篡改拒绝、SSM 创建/复用/半存在/不匹配、缓存命中与失败重试、四个 Lambda handler。
+- 四个 `bootstrap` 均经 `file` 确认为静态链接的 Linux ARM64 ELF；所有 Bash 脚本通过 `bash -n`；三个 SAM 模板通过 SAM validate 和 cfn-lint（忽略既有冗余 DependsOn W3005），Guard Rules Registry 的 29 个 KMS/Lambda/IAM 规则均无失败。
+- 一次性 01 实际创建两个 SSM 参数，随后 `--check` 返回相同 `kid`；未输出私钥。
+- SAM 实际完成 A/B/C 更新，旧 JWKS generator 与 Custom Resource 删除，旧 SigningKey 为 `DELETE_SKIPPED`（Retain）。三个 API ID 保持不变。
+- 后续 OIDC 拆分已实际部署：A 新增 `scp-sandbox-oidc-function`、独立角色/日志组、两个精确 Route 和 Integration；线上 IntegrationUri 指向该函数，环境变量只有 `SSM_JWKS_PARAMETER`，角色只有 JWKS 参数的 `ssm:GetParameter`。重复执行 02 三个 stack 均为空 changeset，密钥与 `kid` 未变。
+- 重复执行 02 时三个 stack 均为 `No changes to deploy`，脚本成功继续 Stage 刷新，SSM 密钥未重建。
+- Go 版 `scripts/03-verify.sh` 最终 **39/39 PASS**：无 token 401、有效 token 200、错误 scope 403、别名路径、公开预检、过期/错误 aud/错误 iss/篡改 401、公开回调 200、discovery/JWKS、SSM 公钥与 token `kid` 和真实签名匹配、跨域响应 ACAO、A 的 CORS、C 的页面/config.js 和无签发代理。
+- 浏览器实际回归通过：`scp/payinadmin` 返回 200 且 claims 正确；无 token 返回 401 `Unauthorized`；`scp/kycadmin` 返回 403 `Forbidden`；公开 `admin-notify-test` 返回 200 `{"code":0,"message":"success"}`。iframe 实际 `location.hash` 为空，页面显示 fragment 已清除。
+- 90 秒 token 于 10:33:39 签发，子前端未点击“立即续签”，10:34:30 主页面记录 `续签完成 scope=scp/payinadmin expiresIn=90s`，子前端收到 postMessage 新 token，随后受保护调用再次返回 200。当前控制台仅包含上述预期 401/403 资源错误，无其他错误；200/401/403/公开回调截图保存在本机 `Documents/Claude/screenshots/lambda-jwt/`。
 
-- 部署脚本已从 `aws cloudformation package/deploy` 切换为 `sam deploy`；SAM CLI 1.174.1 容器完成 A/B/C 更新，API 和 KMS ID 均保持不变，重复执行时三个空 changeset 均正常成功。最终命令行 **39/39 PASS**，浏览器签发及跨域调用返回 **HTTP 200**，控制台无错误。
-- 三个模板 `cfn-lint` 无错误（保留并忽略既有冗余 `DependsOn` 的 W3005 警告）；AWS Guard Rules Registry 的 KMS/Lambda/IAM 规则均为 `PASS`、0 违规。RSA 非对称密钥不支持自动轮换，仅对 `CMK_BACKING_KEY_ROTATION_ENABLED` 作了带原因的标准 Guard 抑制。
-- A 的既有日志组及 B、C 的既有日志组均通过 CloudFormation `IMPORT` 无损纳管；随后完成全量删除与干净重建：三个 stack、四个 Retain 日志组全部删除，旧 KMS 排入 7 天删除等待期，再从空 stack 按模板创建 A/B/C 和新 KMS，A/B/C 显式阶段刷新成功。新四个日志组实际保留期均为 14 天。
-- 干净重建后 `scripts/03-verify.sh` **39/39 PASS**：§7.3 全部用例 + 新 KMS/JWKS 的 `kid/alg/kty/use` 配对 + 跨域 200/401/403 实际响应头断言 + A 的预检/签发 CORS + C 的三个页面与 `config.js` 指向 + C 无 `/demo/mint` 代理路由。
-- 浏览器（Qoder 内置 Chromium，信任本机 CA）打开 `https://sbox-c.sandbox.local/demo/index.html` 实测：
-  | 操作 | 页面直接显示 |
-  |---|---|
-  | 签发 token 并打开子前端 | `token 就绪：account=sandbox_operator scope=scp/payinadmin`，地址栏 fragment 已清除 |
-  | 调用受保护接口（带 token） | **HTTP 200**，回显 routeKey/rawPath/完整 claims |
-  | 不带 token 调用 | **HTTP 401** `{"message":"Unauthorized"}`（不是 `Failed to fetch`） |
-  | scope 改 `scp/kycadmin` 后调用 | **HTTP 403** `{"message":"Forbidden"}` |
-  | 免鉴权回调 admin-notify-test | **HTTP 200** `{"code":0,"message":"success"}` |
-  | 60 秒 Token 自动续签 | 主页面显示续签完成，子前端收到 postMessage 新 token，剩余秒数回升；浏览器控制台无错误 |
-- 旧的二合一 `template.yaml`（protected+demo 同 API）已退役删除，三个目录各自的 `template.yaml` 是唯一来源。
+历史平台结论仍适用：别名前缀需要显式公开 OPTIONS；网关自动预检返回 200；HTTP API 不能用 Lambda 响应头覆盖 authorizer 直返的 401/403；iframe 同路径重新注入需先置 `about:blank`，postMessage 续签不受影响。

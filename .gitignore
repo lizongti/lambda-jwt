@@ -1,11 +1,18 @@
+# Go Lambda build outputs
+issuer/bootstrap
+oidc/bootstrap
+protected/bootstrap
+demo/bootstrap
+
 # local deployment state (copy sandbox.env.example instead)
 sandbox.env
+
+# Kiro spec workspace
+.kiro/
 
 # verification runtime files
 verify-report.txt
 sandbox-body.json
-__pycache__/
-*.py[cod]
 
 # locally generated demo config (the online handler renders it dynamically)
 demo/config.js

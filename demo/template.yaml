@@ -16,7 +16,7 @@ Metadata:
 
 Globals:
   Function:
-    Runtime: python3.12
+    Runtime: provided.al2023
     Architectures:
       - arm64
     MemorySize: 128
@@ -67,7 +67,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub "scp-sandbox-${Component}-demo-function"
-      Handler: demo_handler.handler
+      Handler: bootstrap
       CodeUri: ./
       Environment:
         Variables:
